@@ -3,8 +3,9 @@
 // Kurikulum Merdeka Kemenag berbasis KBC (Kurikulum Berbasis Cinta)
 //
 // Peran:
-//  - Admin : kelola akun guru, data siswa (nama/rombel/NISN),
-//            monitor jurnal, rekap absensi, pengaturan sekolah.
+//  - Admin : kelola akun guru, data siswa (tambah/ubah/pindah rombel/mutasi
+//            keluar/kenaikan kelas), monitor jurnal, rekap absensi,
+//            pengaturan sekolah.
 //  - Guru  : isi jurnal mengajar + absensi siswa per rombel,
 //            riwayat jurnal, rekap absensi, ganti password.
 //
@@ -12,7 +13,8 @@
 //  jm_config/admin   {username, pwHash}
 //  jm_config/sekolah {nama, tahunPelajaran, semester, gabungRombel, rombel[], mapel[]}
 //  jm_guru/{id}      {nama, nip, username, pwHash, mapel[]}
-//  jm_siswa/{id}     {nama, rombel, nisn}
+//  jm_siswa/{id}     {nama, rombel, nisn, status:'aktif'|'pindah'|'berhenti'|
+//                     'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}
 //  jm_jurnal/{id}    {guruId, guruNama, tanggal, jamKe, rombel, rombelGabung[],
 //                     mapel, materi, tujuan, kegiatan, metode, asesmen,
 //                     kbc[], kbcCatatan, refleksi,
@@ -39,12 +41,13 @@ import {
 import {
   MONTHS, TODAY, ADMIN_DEFAULT_PW, GURU_DEFAULT_PW,
   KBC_VALUES, METODE_LIST, ASESMEN_LIST, ABSEN_STATUS, ABSEN_MAP, DEFAULT_SEKOLAH,
-  NILAI_JENIS, NILAI_JENIS_MAP, URUT_SISWA
+  NILAI_JENIS, NILAI_JENIS_MAP, URUT_SISWA, SISWA_STATUS, SISWA_STATUS_MAP, MUTASI_LABEL
 } from "./js/constants.js";
 import {
   hashPw, uid, dk, esc, escArg, fmtTanggal, cmpRombel, cmpNama, hitungRekap,
   num, rata, bulat, kktpDari, urutkanSiswa, deskripsiCapaian,
-  tingkatOf, labelKelas, kelasDariRombel, rombelDoc, docPunyaRombel
+  tingkatOf, labelKelas, kelasDariRombel, rombelDoc, docPunyaRombel,
+  statusSiswa, siswaAktif, rombelNaik
 } from "./js/utils.js";
 import { showLoading, hideLoading, showToast, showScreen, openModal, closeModal, togglePw } from "./js/ui-helpers.js";
 import { ico, initIcons } from "./js/icons.js";
@@ -123,8 +126,45 @@ function rombelListSiswa() {
   const s = new Set([...rombelList(), ...siswaList.map(x => x.rombel)]);
   return [...s].filter(Boolean).sort(cmpRombel);
 }
-function siswaByRombel(r) {
+// Semua siswa yang tercatat pada satu rombel, termasuk yang sudah pindah/
+// berhenti/lulus — dipakai halaman kelola data siswa milik admin.
+function siswaByRombelSemua(r) {
   return siswaList.filter(s => s.rombel === r).sort(cmpNama);
+}
+// Siswa AKTIF saja: inilah yang muncul di absensi, input nilai, leger, dan
+// formulir cetak. Siswa yang sudah keluar tetap tersimpan (jurnal & nilainya
+// tidak ikut hilang), tapi berhenti muncul di daftar harian guru.
+function siswaByRombel(r) {
+  return siswaByRombelSemua(r).filter(siswaAktif);
+}
+function siswaAktifList() {
+  return siswaList.filter(siswaAktif);
+}
+function siswaNonAktifList() {
+  return siswaList.filter(s => !siswaAktif(s));
+}
+
+// ── PENULISAN DOKUMEN SISWA ──
+// Satu-satunya pintu tulis ke jm_siswa. setDoc menimpa seluruh dokumen, jadi
+// field yang tidak sedang diubah (status mutasi, riwayat) harus ikut disertakan
+// agar tidak terhapus diam-diam saat admin hanya mengedit nama.
+function siswaDocData(s) {
+  return {
+    nama: s.nama || '',
+    rombel: s.rombel || '',
+    nisn: s.nisn || '',
+    status: statusSiswa(s),
+    statusTgl: s.statusTgl || '',
+    statusKet: s.statusKet || '',
+    riwayat: (s.riwayat || []).slice(-30),
+  };
+}
+// jejak: {aksi, dari, ke, ket} — dicatat ke riwayat mutasi siswa bila diisi.
+async function tulisSiswa(id, patch, jejak) {
+  const lama = siswaList.find(x => x.id === id) || {};
+  const baru = { ...lama, ...patch };
+  if (jejak) baru.riwayat = [...(lama.riwayat || []), { tgl: dk(), ...jejak }];
+  await setDoc(doc(fs, 'jm_siswa', id), siswaDocData(baru));
 }
 
 // ── KELAS GABUNGAN (unit pengisian) ──
@@ -1261,7 +1301,7 @@ async function renderAHome() {
     </div>
     <div class="stat-grid">
       <div class="stat"><div class="num" style="color:var(--sage2)">${guruList.length}</div><div class="lbl">Guru</div></div>
-      <div class="stat"><div class="num" style="color:var(--teal2)">${siswaList.length}</div><div class="lbl">Siswa</div></div>
+      <div class="stat"><div class="num" style="color:var(--teal2)">${siswaAktifList().length}</div><div class="lbl">Siswa aktif</div></div>
       <div class="stat"><div class="num" style="color:var(--lavender2)">${rombelList().length}</div><div class="lbl">Rombel</div></div>
       <div class="stat"><div class="num" style="color:var(--amber2)">${today.length}</div><div class="lbl">Jurnal hari ini</div></div>
     </div>
@@ -1452,14 +1492,48 @@ function hapusGuru(id) {
 }
 
 // ═══════════════════ ADMIN: KELOLA SISWA ═══════════════════
-function renderASiswa() {
+// Data siswa madrasah bergerak sepanjang tahun: ada yang pindah sekolah,
+// berhenti, masuk di tengah semester, pindah rombel, dan setiap kenaikan
+// kelas seluruh rombel bergeser satu tingkat. Semua itu ditangani di sini
+// TANPA menghapus data — jurnal, absensi, dan nilai yang sudah mencatat nama
+// siswa tetap utuh; yang berubah hanya rombel dan status siswanya.
+
+// Badge kecil status siswa (tidak ditampilkan untuk siswa aktif agar daftar
+// harian tetap bersih).
+function badgeStatus(s, selalu = false) {
+  const st = SISWA_STATUS_MAP[statusSiswa(s)];
+  if (st.key === 'aktif' && !selalu) return '';
+  return `<span class="badge" style="background:${st.bg};color:${st.color}">${esc(st.label)}</span>`;
+}
+function ketStatus(s) {
+  const bagian = [];
+  if (s.statusTgl) bagian.push(fmtTanggal(s.statusTgl));
+  if (s.statusKet) bagian.push(s.statusKet);
+  return bagian.join(' · ');
+}
+
+function aSiswaCtx() {
   const el = document.getElementById('page-a-siswa');
-  const filter = el.dataset.rombel || '';
-  const list = filter ? siswaByRombel(filter) : siswaList;
+  return { el, rombel: el.dataset.rombel || '', status: el.dataset.status || 'aktif' };
+}
+// Daftar yang sedang ditampilkan — dipakai juga oleh ekspor Excel.
+function aSiswaList() {
+  const { rombel, status } = aSiswaCtx();
+  let list = rombel ? siswaByRombelSemua(rombel) : siswaList;
+  if (status === 'aktif') list = list.filter(siswaAktif);
+  else if (status === 'nonaktif') list = list.filter(s => !siswaAktif(s));
+  else if (status !== 'semua') list = list.filter(s => statusSiswa(s) === status);
+  return list;
+}
+
+function renderASiswa() {
+  const { el, rombel: filter, status } = aSiswaCtx();
+  const list = aSiswaList();
+  const nonAktif = siswaNonAktifList().length;
   el.innerHTML = `
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
-        <span>${ico('grad',15)} Data Siswa <span class="badge-mini">${list.length}${filter ? ' / ' + siswaList.length : ''}</span></span>
+        <span>${ico('grad',15)} Data Siswa <span class="badge-mini">${list.length}${list.length !== siswaList.length ? ' / ' + siswaList.length : ''}</span></span>
         <span style="display:flex;gap:6px">
           <button class="btn-ghost" onclick="openModalUpload()">${ico('upload',13)} Upload</button>
           <button class="btn btn-sage" onclick="openModalSiswa()">${ico('plus',14)} Tambah</button>
@@ -1470,49 +1544,73 @@ function renderASiswa() {
           <option value="">Semua rombel</option>
           ${rombelListSiswa().map(r => `<option value="${esc(r)}" ${r === filter ? 'selected' : ''}>${esc(r)}</option>`).join('')}
         </select>
-        ${filter ? `<button class="btn-ghost" style="color:var(--rose2)" onclick="hapusSiswaRombel('${escArg(filter)}')">${ico('trash',13)} Hapus rombel ini</button>` : ''}
+        <select class="input" onchange="aSiswaFilterStatus(this.value)">
+          <option value="aktif" ${status === 'aktif' ? 'selected' : ''}>Aktif saja</option>
+          <option value="semua" ${status === 'semua' ? 'selected' : ''}>Semua status</option>
+          <option value="nonaktif" ${status === 'nonaktif' ? 'selected' : ''}>Sudah keluar (semua)</option>
+          ${SISWA_STATUS.filter(x => x.key !== 'aktif').map(x =>
+            `<option value="${x.key}" ${status === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
+        </select>
       </div>
-      ${list.length ? list.map(s => `
-        <div class="item">
+      <div class="filter-row">
+        <button class="btn-ghost" onclick="openModalNaik()">${ico('repeat',13)} Kenaikan Kelas</button>
+        ${filter ? `<button class="btn-ghost" onclick="kelolaRombel('${escArg(filter)}')">${ico('users',13)} Kelola ${esc(filter)}</button>
+        <button class="btn-ghost" style="color:var(--rose2)" onclick="hapusSiswaRombel('${escArg(filter)}')">${ico('trash',13)} Hapus rombel ini</button>` : ''}
+      </div>
+      ${status === 'aktif' && nonAktif ? `<div class="hint" style="margin-bottom:8px">${nonAktif} siswa yang sudah pindah/berhenti/lulus disembunyikan — pilih <b>Semua status</b> untuk melihatnya.</div>` : ''}
+      ${list.length ? list.map(s => {
+        const aktif = siswaAktif(s);
+        return `
+        <div class="item"${aktif ? '' : ' style="opacity:.72"'}>
           <div class="avatar" style="font-size:12px">${esc(s.rombel)}</div>
           <div class="grow">
             <div class="t1">${esc(s.nama)}</div>
-            <div class="t2">NISN ${esc(s.nisn || '-')}</div>
+            <div class="t2">${aktif ? '' : badgeStatus(s) + ' '}NISN ${esc(s.nisn || '-')}${!aktif && ketStatus(s) ? ' · ' + esc(ketStatus(s)) : ''}</div>
           </div>
-          <button class="btn-icon" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
-          <button class="btn-icon" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
-        </div>`).join('') : `<div class="empty">Belum ada data siswa.<br>Gunakan tombol Upload untuk impor dari Excel.</div>`}
+          <button class="btn-icon" title="Pindah rombel / mutasi keluar" onclick="openModalMutasi('${s.id}')">${ico('repeat',16)}</button>
+          <button class="btn-icon" title="Edit data" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
+          <button class="btn-icon" title="Hapus permanen" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
+        </div>`; }).join('') : `<div class="empty">Tidak ada siswa pada filter ini.<br>Gunakan tombol Tambah atau Upload untuk mengisi data.</div>`}
     </div>
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('clipboard',15)} Rekap Data Siswa${filter ? ` — ${esc(filter)}` : ''}</span>
         <button class="btn-ghost" onclick="exportDataSiswa()">${ico('download',13)} Ekspor Excel</button>
       </div>
-      <div class="hint" style="margin-bottom:8px">Mengikuti filter rombel di atas. Ekspor mengunduh data yang sedang ditampilkan.</div>
+      <div class="hint" style="margin-bottom:8px">Mengikuti filter rombel &amp; status di atas. Ekspor mengunduh data yang sedang ditampilkan.</div>
       ${list.length ? `
       <div class="table-wrap"><table class="tbl">
-        <tr><th>No</th><th>Nama</th><th>Rombel</th><th>NISN</th></tr>
-        ${list.map((s, i) => `
+        <tr><th>No</th><th>Nama</th><th>Rombel</th><th>NISN</th><th>Status</th><th>Keterangan</th></tr>
+        ${list.map((s, i) => {
+          const st = SISWA_STATUS_MAP[statusSiswa(s)];
+          return `
         <tr>
           <td class="num">${i + 1}</td>
           <td style="font-weight:800">${esc(s.nama)}</td>
           <td class="num">${esc(s.rombel)}</td>
           <td>${esc(s.nisn || '-')}</td>
-        </tr>`).join('')}
+          <td style="color:${st.color};font-weight:800">${esc(st.label)}</td>
+          <td>${esc(ketStatus(s)) || '<span style="color:var(--muted)">–</span>'}</td>
+        </tr>`; }).join('')}
       </table></div>` : `<div class="empty">Belum ada data siswa.</div>`}
     </div>`;
 }
 
 async function exportDataSiswa() {
-  const filter = document.getElementById('page-a-siswa').dataset.rombel || '';
-  const list = filter ? siswaByRombel(filter) : siswaList;
-  if (!list.length) { showToast('Belum ada data siswa.', false); return; }
+  const { rombel: filter } = aSiswaCtx();
+  const list = aSiswaList();
+  if (!list.length) { showToast('Tidak ada data siswa pada filter ini.', false); return; }
   showLoading('Menyiapkan ekspor...');
   try {
     const XLSX = await ensureXLSX();
-    const rows = list.map((s, i) => ({ No: i + 1, Nama: s.nama, Rombel: s.rombel, NISN: s.nisn || '' }));
+    const rows = list.map((s, i) => ({
+      No: i + 1, Nama: s.nama, Rombel: s.rombel, NISN: s.nisn || '',
+      Status: SISWA_STATUS_MAP[statusSiswa(s)].label,
+      'Tanggal Status': s.statusTgl || '',
+      Keterangan: s.statusKet || '',
+    }));
     const ws = XLSX.utils.json_to_sheet(rows);
-    ws['!cols'] = [{ wch: 5 }, { wch: 32 }, { wch: 9 }, { wch: 15 }];
+    ws['!cols'] = [{ wch: 5 }, { wch: 32 }, { wch: 9 }, { wch: 15 }, { wch: 16 }, { wch: 13 }, { wch: 30 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, filter ? `Siswa ${filter}` : 'Semua Siswa');
     xlsxDownload(wb, `rekap_data_siswa${filter ? '_' + filter : ''}_${dk()}.xlsx`);
@@ -1522,6 +1620,10 @@ async function exportDataSiswa() {
 }
 function aSiswaFilter(v) {
   document.getElementById('page-a-siswa').dataset.rombel = v;
+  renderASiswa();
+}
+function aSiswaFilterStatus(v) {
+  document.getElementById('page-a-siswa').dataset.status = v;
   renderASiswa();
 }
 
@@ -1534,7 +1636,28 @@ function openModalSiswa(id) {
   const sel = document.getElementById('ms-rombel');
   sel.innerHTML = rombelListSiswa().map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
   if (s) sel.value = s.rombel;
+  // Status & riwayat mutasi hanya informatif di sini; perubahannya lewat modal
+  // Mutasi agar tanggal dan keterangannya ikut tercatat.
+  const info = document.getElementById('ms-status');
+  info.innerHTML = s ? `
+    <div class="opt" style="display:flex;align-items:center;gap:8px;justify-content:space-between">
+      <span>Status: ${badgeStatus(s, true)}${ketStatus(s) ? ` <span class="hint">${esc(ketStatus(s))}</span>` : ''}</span>
+      <button class="btn-ghost" onclick="openModalMutasi('${s.id}')">${ico('repeat',13)} Mutasi</button>
+    </div>
+    ${riwayatMutasiHTML(s)}` : '';
   openModal('modal-siswa');
+}
+
+// Jejak perpindahan siswa — sering ditanya saat mengisi buku induk / laporan
+// mutasi ke Kemenag.
+function riwayatMutasiHTML(s) {
+  const r = (s.riwayat || []).slice().reverse();
+  if (!r.length) return '';
+  return `<div class="hint" style="margin-top:8px"><b>Riwayat mutasi</b><br>${r.map(x => {
+    const aksi = MUTASI_LABEL[x.aksi] || x.aksi;
+    const arah = x.dari || x.ke ? ` ${esc(x.dari || '?')} → ${esc(x.ke || '?')}` : '';
+    return `${esc(fmtTanggal(x.tgl))} — ${esc(aksi)}${arah}${x.ket ? ` (${esc(x.ket)})` : ''}`;
+  }).join('<br>')}</div>`;
 }
 
 async function simpanSiswa() {
@@ -1544,19 +1667,100 @@ async function simpanSiswa() {
   if (!nama || !rombel) { showToast('Nama dan rombel wajib diisi.', false); return; }
   showLoading('Menyimpan...');
   try {
-    const id = editSiswaId || uid();
-    await setDoc(doc(fs, 'jm_siswa', id), { nama, rombel, nisn });
+    if (editSiswaId) {
+      const lama = siswaList.find(x => x.id === editSiswaId);
+      const pindah = lama && lama.rombel !== rombel;
+      await tulisSiswa(editSiswaId, { nama, rombel, nisn },
+        pindah ? { aksi: 'pindah', dari: lama.rombel, ke: rombel } : null);
+    } else {
+      const id = uid();
+      await setDoc(doc(fs, 'jm_siswa', id), siswaDocData({
+        nama, rombel, nisn, status: 'aktif',
+        riwayat: [{ tgl: dk(), aksi: 'masuk', ke: rombel }],
+      }));
+    }
     await loadSiswa();
     closeModal('modal-siswa');
     showToast('Data siswa disimpan.');
     renderASiswa();
-  } catch (e) { showToast('Gagal menyimpan.', false); }
+  } catch (e) { console.error(e); showToast('Gagal menyimpan.', false); }
+  hideLoading();
+}
+
+// ── Mutasi satu siswa: pindah rombel dan/atau ubah status ──
+// Dipakai untuk kejadian sehari-hari: siswa pindah sekolah, berhenti, atau
+// digeser ke rombel lain. Data lamanya tidak dihapus.
+let mutasiId = null;
+let mutasiStatus = 'aktif';
+
+function openModalMutasi(id) {
+  const s = siswaList.find(x => x.id === id); if (!s) return;
+  mutasiId = id;
+  mutasiStatus = statusSiswa(s);
+  document.getElementById('mm-nama').innerHTML =
+    `<b>${esc(s.nama)}</b> · ${esc(s.rombel)}${s.nisn ? ` · NISN ${esc(s.nisn)}` : ''}`;
+  const sel = document.getElementById('mm-rombel');
+  sel.innerHTML = rombelListSiswa().map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+  sel.value = s.rombel;
+  document.getElementById('mm-tgl').value = s.statusTgl || dk();
+  document.getElementById('mm-ket').value = s.statusKet || '';
+  renderMutasiStatus();
+  closeModal('modal-siswa');
+  openModal('modal-mutasi');
+}
+
+function renderMutasiStatus() {
+  const st = SISWA_STATUS_MAP[mutasiStatus] || SISWA_STATUS_MAP.aktif;
+  document.getElementById('mm-status').innerHTML = SISWA_STATUS.map(x =>
+    `<div class="chip ${x.key === mutasiStatus ? 'on' : ''}" onclick="setMutasiStatus('${x.key}')">${esc(x.label)}</div>`).join('');
+  document.getElementById('mm-ket').placeholder = st.ket || 'Keterangan (opsional)';
+  document.getElementById('mm-info').innerHTML = mutasiStatus === 'aktif'
+    ? 'Siswa aktif tetap muncul di absensi, input nilai, dan lembar cetak.'
+    : `Nama siswa berhenti muncul di absensi, input nilai, dan lembar cetak mulai sekarang. Jurnal, absensi, dan nilai yang sudah terisi <b>tetap tersimpan</b> dan tidak berubah.`;
+}
+
+function setMutasiStatus(k) {
+  mutasiStatus = k;
+  renderMutasiStatus();
+}
+
+async function simpanMutasi() {
+  const s = siswaList.find(x => x.id === mutasiId); if (!s) return;
+  const rombel = document.getElementById('mm-rombel').value;
+  const tgl = document.getElementById('mm-tgl').value || dk();
+  const ket = document.getElementById('mm-ket').value.trim();
+  const gantiRombel = rombel !== s.rombel;
+  const gantiStatus = mutasiStatus !== statusSiswa(s);
+  if (!gantiRombel && !gantiStatus && ket === (s.statusKet || '')) {
+    showToast('Tidak ada perubahan.', false); return;
+  }
+  showLoading('Menyimpan mutasi...');
+  try {
+    // Siswa yang kembali aktif dibersihkan tanggal/keterangan keluarnya —
+    // jejaknya sudah tersimpan di riwayat.
+    const patch = mutasiStatus === 'aktif'
+      ? { rombel, status: 'aktif', statusTgl: '', statusKet: '' }
+      : { rombel, status: mutasiStatus, statusTgl: tgl, statusKet: ket };
+    const jejak = gantiStatus
+      ? { aksi: 'status', dari: SISWA_STATUS_MAP[statusSiswa(s)].label, ke: SISWA_STATUS_MAP[mutasiStatus].label, ket }
+      : (gantiRombel ? { aksi: 'pindah', dari: s.rombel, ke: rombel, ket } : null);
+    await tulisSiswa(mutasiId, patch, jejak);
+    await loadSiswa();
+    closeModal('modal-mutasi');
+    showToast(gantiStatus
+      ? `${s.nama} ditandai ${SISWA_STATUS_MAP[mutasiStatus].label.toLowerCase()}.`
+      : `${s.nama} dipindahkan ke ${rombel}.`);
+    renderASiswa();
+  } catch (e) { console.error(e); showToast('Gagal menyimpan mutasi.', false); }
   hideLoading();
 }
 
 function hapusSiswa(id) {
   const s = siswaList.find(x => x.id === id); if (!s) return;
-  confirmAction('Hapus Siswa', `Hapus <b>${esc(s.nama)}</b> (${esc(s.rombel)}) dari data siswa?`, async () => {
+  confirmAction('Hapus Siswa',
+    `Hapus <b>${esc(s.nama)}</b> (${esc(s.rombel)}) dari data siswa secara permanen?<br><br>
+     <span class="hint">Untuk siswa yang <b>pindah sekolah atau berhenti</b>, sebaiknya pakai tombol Mutasi — datanya tetap terarsip
+     dan rekap absensi/nilai lamanya masih bisa dibaca.</span>`, async () => {
     showLoading('Menghapus...');
     try {
       await deleteDoc(doc(fs, 'jm_siswa', id));
@@ -1569,11 +1773,15 @@ function hapusSiswa(id) {
 }
 
 function hapusSiswaRombel(rombel) {
-  const n = siswaByRombel(rombel).length;
-  confirmAction('Hapus Satu Rombel', `<b>${n} siswa</b> pada rombel <b>${esc(rombel)}</b> akan dihapus permanen. Lanjutkan?`, async () => {
+  const anggota = siswaByRombelSemua(rombel);
+  const n = anggota.length;
+  if (!n) { showToast(`Tidak ada siswa pada rombel ${rombel}.`, false); return; }
+  confirmAction('Hapus Satu Rombel',
+    `<b>${n} siswa</b> pada rombel <b>${esc(rombel)}</b> akan dihapus permanen. Lanjutkan?<br><br>
+     <span class="hint">Untuk rombel yang lulus atau naik kelas, pakai <b>Kenaikan Kelas</b> — data siswanya tetap tersimpan.</span>`, async () => {
     showLoading('Menghapus...');
     try {
-      for (const s of siswaByRombel(rombel)) await deleteDoc(doc(fs, 'jm_siswa', s.id));
+      for (const s of anggota) await deleteDoc(doc(fs, 'jm_siswa', s.id));
       await loadSiswa();
       document.getElementById('page-a-siswa').dataset.rombel = '';
       showToast(`${n} siswa rombel ${rombel} dihapus.`);
@@ -1581,6 +1789,152 @@ function hapusSiswaRombel(rombel) {
     } catch (e) { showToast('Gagal menghapus.', false); }
     hideLoading();
   });
+}
+
+// ── Kenaikan kelas (proses akhir tahun pelajaran) ──
+// Sekali jalan untuk seluruh madrasah: tiap rombel digeser ke tingkat
+// berikutnya, rombel tingkat akhir diluluskan, dan siswa yang tinggal kelas
+// cukup dilepas centangnya. Tidak ada data yang dihapus — siswa yang lulus
+// hanya berubah status, sehingga leger & jurnal tahun lalu tetap terbaca.
+const NK_LULUS = '__lulus__';
+let nkTarget = {};        // {rombelAsal: '' | rombelTujuan | NK_LULUS}
+let nkTinggal = new Set(); // id siswa yang TIDAK ikut naik (tinggal kelas)
+let nkOpen = '';           // rombel yang daftar siswanya sedang dibuka
+
+// "2026/2027" → "2027/2028". Bentuk lain dibiarkan apa adanya.
+function tahunBerikut(tp) {
+  const m = String(tp || '').match(/^(\d{4})\s*\/\s*(\d{4})$/);
+  return m ? `${Number(m[1]) + 1}/${Number(m[2]) + 1}` : '';
+}
+
+function nkRombelAsal() {
+  return rombelListSiswa().filter(r => siswaByRombel(r).length);
+}
+
+function openModalNaik() {
+  const resmi = rombelList();
+  nkTarget = {}; nkTinggal = new Set(); nkOpen = '';
+  for (const r of nkRombelAsal()) nkTarget[r] = rombelNaik(r, resmi) || '';
+  renderModalNaik();
+  openModal('modal-naik');
+}
+
+function renderModalNaik() {
+  const asal = nkRombelAsal();
+  const resmi = rombelList();
+  const tpBaru = tahunBerikut(sekolah.tahunPelajaran);
+  let naik = 0, lulus = 0, tinggal = 0;
+  const kartu = asal.map(r => {
+    const anggota = siswaByRombel(r);
+    const ikut = anggota.filter(s => !nkTinggal.has(s.id));
+    const t = nkTarget[r] || '';
+    if (t === NK_LULUS) lulus += ikut.length;
+    else if (t) naik += ikut.length;
+    if (t) tinggal += anggota.length - ikut.length;
+    const terbuka = nkOpen === r;
+    const semua = ikut.length === anggota.length;
+    return `
+      <div style="border:1px solid var(--border);border-radius:14px;padding:11px 13px;margin-bottom:9px">
+        <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+          <span class="badge-mini">${esc(r)}</span>
+          <span class="hint" style="flex:1;min-width:90px">${anggota.length} siswa aktif</span>
+          <select class="input" style="width:auto;flex:1;min-width:150px;font-size:14px;padding:8px 11px"
+                  onchange="nkSetTarget('${escArg(r)}',this.value)">
+            <option value="">— tidak diproses —</option>
+            ${resmi.filter(x => x !== r).map(x =>
+              `<option value="${esc(x)}" ${t === x ? 'selected' : ''}>Naik ke ${esc(x)}</option>`).join('')}
+            <option value="${NK_LULUS}" ${t === NK_LULUS ? 'selected' : ''}>Luluskan (keluar)</option>
+          </select>
+        </div>
+        ${t ? `
+        <div style="display:flex;align-items:center;gap:8px;margin-top:7px;flex-wrap:wrap">
+          <span class="hint" style="flex:1">${ikut.length} ikut · ${anggota.length - ikut.length} tinggal kelas</span>
+          <button class="btn-ghost" onclick="nkToggleDetail('${escArg(r)}')">
+            ${ico(terbuka ? 'x' : 'users',13)} ${terbuka ? 'Tutup' : 'Atur siswa'}</button>
+        </div>
+        ${terbuka ? `
+        <label class="hint" style="display:flex;align-items:center;gap:8px;margin:7px 0 3px;cursor:pointer">
+          <input type="checkbox" ${semua ? 'checked' : ''} onchange="nkPilihSemua('${escArg(r)}',this.checked)"/> Ikutkan semua
+        </label>
+        <div style="max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:12px;padding:2px 12px">
+          ${anggota.map(x => `
+            <label style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px solid var(--bg2);cursor:pointer;font-size:13px;font-weight:700">
+              <input type="checkbox" ${nkTinggal.has(x.id) ? '' : 'checked'} onchange="nkToggleSiswa('${x.id}',this.checked)"/>
+              <span style="flex:1">${esc(x.nama)}</span>
+              <span class="hint">${nkTinggal.has(x.id) ? 'tinggal kelas' : (t === NK_LULUS ? 'lulus' : '→ ' + esc(t))}</span>
+            </label>`).join('')}
+        </div>` : ''}` : ''}
+      </div>`;
+  }).join('');
+
+  document.getElementById('mn-body').innerHTML = `
+    <div class="hint" style="margin-bottom:11px">
+      Tentukan rombel tujuan tiap rombel, lalu proses sekali jalan. Siswa yang <b>tinggal kelas</b>
+      cukup dilepas centangnya. Siswa yang diluluskan tidak dihapus — statusnya menjadi <b>Lulus</b>
+      sehingga jurnal, absensi, dan nilainya tetap tersimpan.
+    </div>
+    ${asal.length ? kartu : '<div class="empty">Belum ada siswa aktif untuk dinaikkan.</div>'}
+    ${tpBaru ? `
+    <label class="opt" style="display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;font-weight:700">
+      <input id="mn-tp" type="checkbox"/>
+      <span>Sekalian ubah tahun pelajaran ke <b>${esc(tpBaru)}</b> semester <b>Ganjil</b></span>
+    </label>` : ''}
+    <div class="hint" style="margin-top:10px">
+      Ringkasan: <b>${naik} siswa naik kelas</b> · <b>${lulus} lulus</b> · <b>${tinggal} tinggal kelas</b>.
+    </div>`;
+}
+
+function nkSetTarget(r, v) { nkTarget[r] = v; if (!v && nkOpen === r) nkOpen = ''; renderModalNaik(); }
+function nkToggleDetail(r) { nkOpen = nkOpen === r ? '' : r; renderModalNaik(); }
+function nkToggleSiswa(id, ikut) { ikut ? nkTinggal.delete(id) : nkTinggal.add(id); renderModalNaik(); }
+function nkPilihSemua(r, ikut) {
+  for (const s of siswaByRombel(r)) ikut ? nkTinggal.delete(s.id) : nkTinggal.add(s.id);
+  renderModalNaik();
+}
+
+function prosesKenaikan() {
+  // Rencana disusun dari data saat ini SEBELUM ada penulisan, supaya siswa
+  // yang baru saja naik ke 8A tidak ikut terbawa lagi saat giliran 8A diproses.
+  const ops = [];
+  for (const [r, t] of Object.entries(nkTarget)) {
+    if (!t) continue;
+    for (const s of siswaByRombel(r)) {
+      if (nkTinggal.has(s.id)) continue;
+      ops.push({ id: s.id, dari: r, ke: t });
+    }
+  }
+  if (!ops.length) { showToast('Belum ada rombel yang dipilih untuk diproses.', false); return; }
+  const naik = ops.filter(o => o.ke !== NK_LULUS);
+  const lulus = ops.filter(o => o.ke === NK_LULUS);
+  const tpBaru = document.getElementById('mn-tp')?.checked ? tahunBerikut(sekolah.tahunPelajaran) : '';
+  const rincian = Object.entries(nkTarget).filter(([, t]) => t)
+    .map(([r, t]) => `${esc(r)} → ${t === NK_LULUS ? 'Lulus' : esc(t)}`).join(', ');
+  confirmAction('Proses Kenaikan Kelas',
+    `${rincian}.<br><br><b>${naik.length} siswa</b> naik kelas dan <b>${lulus.length} siswa</b> diluluskan.
+     ${nkTinggal.size ? `<b>${nkTinggal.size} siswa</b> tetap di rombelnya (tinggal kelas).` : ''}
+     ${tpBaru ? `<br>Tahun pelajaran diubah menjadi <b>${esc(tpBaru)}</b> semester <b>Ganjil</b>.` : ''}
+     <br><br><span class="hint">Jurnal, absensi, dan nilai yang sudah tersimpan tidak berubah.</span>`,
+    async () => {
+      showLoading(`Memproses ${ops.length} siswa...`);
+      try {
+        for (const o of ops) {
+          if (o.ke === NK_LULUS) {
+            await tulisSiswa(o.id, {
+              status: 'lulus', statusTgl: dk(),
+              statusKet: `Lulus TP ${sekolah.tahunPelajaran}`,
+            }, { aksi: 'status', dari: o.dari, ke: 'Lulus' });
+          } else {
+            await tulisSiswa(o.id, { rombel: o.ke }, { aksi: 'naik', dari: o.dari, ke: o.ke });
+          }
+        }
+        if (tpBaru) await saveSekolahDoc({ tahunPelajaran: tpBaru, semester: 'Ganjil' });
+        await loadSiswa();
+        closeModal('modal-naik');
+        showToast(`Kenaikan kelas selesai: ${naik.length} naik, ${lulus.length} lulus.`);
+        renderASiswa();
+      } catch (e) { console.error(e); showToast('Gagal memproses kenaikan kelas.', false); }
+      hideLoading();
+    });
 }
 
 // ── Upload siswa dari Excel ──
@@ -1595,11 +1949,11 @@ async function downloadTemplateSiswa() {
   try {
     const XLSX = await ensureXLSX();
     const ws = XLSX.utils.aoa_to_sheet([
-      ['Nama', 'Rombel', 'NISN'],
-      ['Ahmad Fauzan', '7A', '0123456789'],
-      ['Muhammad Rizki', '7A', '0123456790'],
+      ['Nama', 'Rombel', 'NISN', 'Status'],
+      ['Ahmad Fauzan', '7A', '0123456789', 'Aktif'],
+      ['Muhammad Rizki', '7A', '0123456790', 'Aktif'],
     ]);
-    ws['!cols'] = [{ wch: 30 }, { wch: 10 }, { wch: 15 }];
+    ws['!cols'] = [{ wch: 30 }, { wch: 10 }, { wch: 15 }, { wch: 16 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Siswa');
     xlsxDownload(wb, 'template_data_siswa.xlsx');
@@ -1618,15 +1972,22 @@ async function prosesUploadSiswa() {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
     const norm = k => k.toLowerCase().replace(/[^a-z]/g, '');
     const parsed = [];
+    // Kolom Status opsional — memudahkan memasukkan sekaligus siswa yang sudah
+    // pindah/berhenti dari berkas dapodik/EMIS tanpa harus mengubah satu per satu.
+    const keStatus = v => {
+      const t = String(v).trim().toLowerCase();
+      return SISWA_STATUS.find(x => x.key === t || x.label.toLowerCase() === t)?.key || '';
+    };
     for (const r of rows) {
-      let nama = '', rombel = '', nisn = '';
+      let nama = '', rombel = '', nisn = '', status = '';
       for (const [k, v] of Object.entries(r)) {
         const nk = norm(k);
         if (nk.includes('nama')) nama = String(v).trim();
         else if (nk.includes('rombel') || nk.includes('kelas')) rombel = String(v).trim().toUpperCase();
         else if (nk.includes('nisn') || nk.includes('nis')) nisn = String(v).trim();
+        else if (nk.includes('status')) status = keStatus(v);
       }
-      if (nama && rombel) parsed.push({ nama, rombel, nisn });
+      if (nama && rombel) parsed.push({ nama, rombel, nisn, status });
     }
     if (!parsed.length) { hideLoading(); showToast('Tidak ada baris valid. Pastikan ada kolom Nama & Rombel.', false); return; }
     showLoading(`Mengunggah ${parsed.length} siswa...`);
@@ -1634,8 +1995,23 @@ async function prosesUploadSiswa() {
     let baru = 0, update = 0;
     for (const p of parsed) {
       const existId = p.nisn && byNisn[p.nisn];
-      if (existId) { await setDoc(doc(fs, 'jm_siswa', existId), p); update++; }
-      else { await setDoc(doc(fs, 'jm_siswa', uid()), p); baru++; }
+      // Siswa yang sudah ada hanya diperbarui datanya; status mutasi dan
+      // riwayatnya dipertahankan kecuali berkas memang memuat kolom Status.
+      if (existId) {
+        const lama = siswaList.find(x => x.id === existId) || {};
+        const patch = { nama: p.nama, rombel: p.rombel, nisn: p.nisn };
+        if (p.status) patch.status = p.status;
+        const jejak = lama.rombel && lama.rombel !== p.rombel
+          ? { aksi: 'pindah', dari: lama.rombel, ke: p.rombel, ket: 'upload Excel' } : null;
+        await tulisSiswa(existId, patch, jejak);
+        update++;
+      } else {
+        await setDoc(doc(fs, 'jm_siswa', uid()), siswaDocData({
+          nama: p.nama, rombel: p.rombel, nisn: p.nisn, status: p.status || 'aktif',
+          riwayat: [{ tgl: dk(), aksi: 'masuk', ke: p.rombel }],
+        }));
+        baru++;
+      }
     }
     // Tambahkan rombel baru ke pengaturan agar muncul di semua dropdown.
     const newRombel = [...new Set([...(sekolah.rombel || []), ...parsed.map(p => p.rombel)])].sort(cmpRombel);
@@ -1896,7 +2272,12 @@ async function hitungRekapData(pageId, guruOnly) {
   list = list.filter(j => docPunyaRombel(j, rombel));
   if (mapel) list = list.filter(j => j.mapel === mapel);
   if (guruOnly) list = list.filter(j => j.guruId === currentUser.id);
-  const siswa = siswaByRombel(rombel);
+  // Siswa yang keluar di tengah bulan tetap ditampilkan bila absensinya sudah
+  // terlanjur tercatat pada periode ini — ditaruh di bawah dengan penanda
+  // status, agar rekap bulan berjalan tidak kehilangan angka.
+  const tercatat = new Set(list.flatMap(j => Object.keys(j.absen || {})));
+  const keluar = siswaByRombelSemua(rombel).filter(s => !siswaAktif(s) && tercatat.has(s.id));
+  const siswa = [...siswaByRombel(rombel), ...keluar];
   const stat = Object.fromEntries(siswa.map(s => [s.id, { H: 0, S: 0, I: 0, A: 0 }]));
   for (const j of list) for (const [sid, st] of Object.entries(j.absen || {}))
     if (stat[sid] && stat[sid][st] !== undefined) stat[sid][st]++;
@@ -1916,7 +2297,7 @@ async function buildRekapTable(pageId, guruOnly) {
         ${siswa.map((s, i) => {
           const t = stat[s.id]; const tot = t.H + t.S + t.I + t.A;
           const pct = tot ? Math.round(t.H / tot * 100) : 0;
-          return `<tr><td>${i + 1}</td><td>${esc(s.nama)}</td>
+          return `<tr><td>${i + 1}</td><td>${esc(s.nama)} ${badgeStatus(s)}</td>
             <td class="num" style="color:#5a9b86;font-weight:800">${t.H}</td>
             <td class="num" style="color:#a8874d">${t.S}</td>
             <td class="num" style="color:#5a8aaa">${t.I}</td>
@@ -1938,6 +2319,7 @@ async function exportRekap(pageId, guruOnly) {
       const t = stat[s.id]; const tot = t.H + t.S + t.I + t.A;
       return {
         No: i + 1, Nama: s.nama, NISN: s.nisn || '', Rombel: s.rombel,
+        Status: SISWA_STATUS_MAP[statusSiswa(s)].label,
         Hadir: t.H, Sakit: t.S, Izin: t.I, Alpa: t.A,
         '% Hadir': tot ? Math.round(t.H / tot * 100) + '%' : '-',
       };
@@ -2448,8 +2830,10 @@ function renderModalRombel() {
   const r = mrRombel;
   document.getElementById('mr-title').innerHTML = `${ico('tag', 17)} Kelola Rombel ${esc(r)}`;
   const anggota = siswaByRombel(r);
-  const tk = tingkatOf(r);
-  const target = rombelList().filter(x => x !== r && tingkatOf(x) === tk);
+  const keluar = siswaByRombelSemua(r).length - anggota.length;
+  // Tujuan boleh rombel mana pun: mutasi setingkat (7A ↔ 7B) maupun lintas
+  // tingkat (siswa mengulang atau menyusul naik) sama-sama terjadi di lapangan.
+  const target = rombelList().filter(x => x !== r);
   const sumberList = rombelListSiswa().filter(x => x !== r);
   const calon = mrAddSrc ? siswaByRombel(mrAddSrc) : [];
   const allChecked = anggota.length > 0 && anggota.every(s => mrSel.has(s.id));
@@ -2466,7 +2850,8 @@ function renderModalRombel() {
       </div>
       <div class="hint" style="margin-top:5px">Rombel semua siswanya ikut diperbarui. Jurnal lama tetap memakai nama lama.</div>
     </div>
-    <div class="section-title" style="margin-top:4px">${ico('users', 15)} Anggota <span class="badge-mini">${anggota.length} siswa</span></div>
+    <div class="section-title" style="margin-top:4px">${ico('users', 15)} Anggota Aktif <span class="badge-mini">${anggota.length} siswa</span></div>
+    ${keluar ? `<div class="hint" style="margin-bottom:6px">${keluar} siswa lain pernah tercatat di rombel ini tetapi sudah pindah/berhenti/lulus — lihat di menu Siswa dengan filter status.</div>` : ''}
     ${anggota.length ? `
       <label class="hint" style="display:flex;align-items:center;gap:8px;margin-bottom:5px;cursor:pointer">
         <input type="checkbox" ${allChecked ? 'checked' : ''} onchange="mrPilihSemua(this.checked)"/> Pilih semua
@@ -2476,7 +2861,7 @@ function renderModalRombel() {
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:16px">
         <select id="mr-target" class="input" style="flex:1;font-size:14px;padding:9px 12px">
-          <option value="">— rombel tujuan (setingkat) —</option>
+          <option value="">— rombel tujuan —</option>
           ${target.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}
         </select>
         <button class="btn btn-sage" onclick="migrasiSiswa()">${ico('repeat', 13)} Pindahkan</button>
@@ -2509,14 +2894,16 @@ async function renameRombel() {
   if (!baru) { showToast('Nama rombel tidak boleh kosong.', false); return; }
   if (baru === lama) { showToast('Nama tidak berubah.', false); return; }
   if (rombelList().includes(baru)) { showToast(`Rombel ${baru} sudah ada.`, false); return; }
-  const n = siswaByRombel(lama).length;
+  const n = siswaByRombelSemua(lama).length;
   confirmAction('Ganti Nama Rombel',
     `Rombel <b>${esc(lama)}</b> akan diganti menjadi <b>${esc(baru)}</b>. Rombel pada <b>${n} siswa</b> ikut diperbarui. Lanjutkan?`,
     async () => {
       showLoading('Mengganti nama...');
       try {
-        for (const s of siswaByRombel(lama))
-          await setDoc(doc(fs, 'jm_siswa', s.id), { nama: s.nama, rombel: baru, nisn: s.nisn || '' });
+        // Semua siswa rombel ini ikut ganti nama, termasuk yang sudah keluar,
+        // supaya arsipnya tetap menempel pada rombel yang sama.
+        for (const s of siswaByRombelSemua(lama))
+          await tulisSiswa(s.id, { rombel: baru });
         const list = rombelList().map(x => x === lama ? baru : x).sort(cmpRombel);
         await saveSekolahDoc({ rombel: list });
         await loadSiswa();
@@ -2533,7 +2920,7 @@ async function pindahkanSiswaIds(ids, target, okMsg) {
   try {
     for (const id of ids) {
       const s = siswaList.find(x => x.id === id); if (!s) continue;
-      await setDoc(doc(fs, 'jm_siswa', id), { nama: s.nama, rombel: target, nisn: s.nisn || '' });
+      await tulisSiswa(id, { rombel: target }, { aksi: 'pindah', dari: s.rombel, ke: target });
     }
     await loadSiswa();
     showToast(okMsg);
@@ -2602,7 +2989,9 @@ Object.assign(window, {
   editJurnal, hapusJurnal, lihatJurnal, gRiwayatBulan, simpanProfilGuru,
   openModalGuru, toggleMgMapel, simpanGuru, resetPwGuru, hapusGuru,
   exportDataGuru, exportDataSiswa,
-  aSiswaFilter, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
+  aSiswaFilter, aSiswaFilterStatus, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
+  openModalMutasi, setMutasiStatus, simpanMutasi,
+  openModalNaik, nkSetTarget, nkToggleDetail, nkToggleSiswa, nkPilihSemua, prosesKenaikan,
   openModalUpload, downloadTemplateSiswa, prosesUploadSiswa,
   aJurnalTgl, aJurnalGuru, exportJurnalBulan,
   exportPdfRiwayat, exportPdfJurnalGuru,

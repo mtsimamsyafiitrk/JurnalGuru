@@ -190,9 +190,42 @@
       <div class="input-wrap"><label>Rombel</label><select id="ms-rombel" class="input"></select></div>
       <div class="input-wrap"><label>NISN</label><input id="ms-nisn" class="input" placeholder="NISN" inputmode="numeric"/></div>
     </div>
+    <div id="ms-status"></div>
     <div class="modal-btns">
       <button class="btn btn-gray" onclick="closeModal('modal-siswa')">Batal</button>
       <button class="btn btn-sage" onclick="simpanSiswa()">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal mutasi siswa: pindah rombel / pindah sekolah / berhenti / lulus -->
+<div id="modal-mutasi" class="modal">
+  <div class="modal-box">
+    <div class="modal-title"><span data-ico="repeat" data-size="17"></span> Mutasi Siswa</div>
+    <div id="mm-nama" class="hint" style="margin-bottom:12px"></div>
+    <div class="input-wrap"><label>Rombel</label><select id="mm-rombel" class="input"></select></div>
+    <div class="input-wrap" style="margin-bottom:4px"><label>Status</label></div>
+    <div id="mm-status" class="kbc-wrap" style="margin-bottom:12px"></div>
+    <div class="grid2">
+      <div class="input-wrap"><label>Tanggal Mutasi</label><input id="mm-tgl" type="date" class="input"/></div>
+      <div class="input-wrap"><label>Keterangan</label><input id="mm-ket" class="input"/></div>
+    </div>
+    <div id="mm-info" class="hint"></div>
+    <div class="modal-btns">
+      <button class="btn btn-gray" onclick="closeModal('modal-mutasi')">Batal</button>
+      <button class="btn btn-sage" onclick="simpanMutasi()">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal kenaikan kelas (proses akhir tahun pelajaran) -->
+<div id="modal-naik" class="modal">
+  <div class="modal-box modal-lg">
+    <div class="modal-title"><span data-ico="repeat" data-size="17"></span> Kenaikan Kelas</div>
+    <div id="mn-body"></div>
+    <div class="modal-btns">
+      <button class="btn btn-gray" onclick="closeModal('modal-naik')">Batal</button>
+      <button class="btn btn-sage" onclick="prosesKenaikan()">Proses</button>
     </div>
   </div>
 </div>
@@ -202,8 +235,9 @@
   <div class="modal-box">
     <div class="modal-title"><span data-ico="upload" data-size="17"></span> Upload Data Siswa</div>
     <div class="hint" style="margin-bottom:10px">
-      File Excel (.xlsx) dengan kolom: <b>Nama</b>, <b>Rombel</b>, <b>NISN</b> (baris pertama = judul kolom).
-      Data akan <b>ditambahkan</b> ke daftar; NISN yang sudah ada akan diperbarui.
+      File Excel (.xlsx) dengan kolom: <b>Nama</b>, <b>Rombel</b>, <b>NISN</b>, dan <b>Status</b> (opsional;
+      Aktif/Pindah Sekolah/Berhenti/Lulus) — baris pertama = judul kolom.
+      Data akan <b>ditambahkan</b> ke daftar; NISN yang sudah ada akan diperbarui tanpa menghapus status mutasinya.
     </div>
     <button class="btn-ghost" style="width:100%;margin-bottom:10px" onclick="downloadTemplateSiswa()"><span data-ico="download" data-size="14"></span> Unduh Template Excel</button>
     <input id="up-file" type="file" accept=".xlsx,.xls,.csv" class="input" style="padding:9px"/>

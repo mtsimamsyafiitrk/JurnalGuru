@@ -77,11 +77,48 @@ predikat yang dilihat guru selalu sejalan.
 
 ### 🛡️ Admin
 - **Kelola akun guru**: tambah/edit/hapus akun, atur mapel yang diampu, atur/reset password guru (guru tidak dapat mengganti password sendiri).
-- **Kelola data siswa** sederhana (Nama, Rombel, NISN): tambah manual atau **upload Excel** (template disediakan), hapus per siswa atau per rombel.
+- **Kelola data siswa** (Nama, Rombel, NISN, status): tambah manual atau **upload Excel** (template disediakan), pindah rombel, mutasi keluar, dan **kenaikan kelas** sekali jalan — lihat bagian di bawah.
 - **Monitor jurnal** semua guru per tanggal, dengan dua ekspor: **Excel sebulan** (jurnal semua guru) dan **PDF per guru** (laporan bulanan guru terpilih, format sama seperti yang dicetak guru).
 - **Rekap** dua tab: **Absensi** seluruh rombel, dan **Nilai** (lihat di bawah). Keduanya bisa diekspor ke Excel.
 - **Formulir cetak** untuk guru yang tidak bisa online — lihat bagian di bawah.
 - **Pengaturan**: identitas madrasah, tahun pelajaran/semester, kota & nama/NIP kepala madrasah (dipakai pada kop dan kolom tanda tangan PDF), **pengaturan penilaian** (batas tuntas KKTP default + per mapel, bobot Nilai Akhir, urutan siswa pada ekspor), daftar rombel + **penggabungan rombel setingkat saat pengisian**, daftar mapel, akun admin.
+
+#### Data siswa yang bergerak — mutasi, pindah rombel, kenaikan kelas
+
+Data siswa madrasah tidak pernah diam: ada yang pindah sekolah, berhenti di
+tengah semester, masuk menyusul, digeser antar rombel, dan setiap akhir tahun
+seluruh rombel bergeser satu tingkat. Semua itu ditangani di menu **Siswa**
+**tanpa menghapus data** — jurnal, absensi, dan nilai yang terlanjur mencatat
+nama siswa tetap utuh.
+
+- **Status siswa** — Aktif, Pindah Sekolah, Berhenti, atau Lulus, lengkap dengan
+  tanggal dan keterangan (mis. sekolah tujuan). Siswa non-aktif **berhenti muncul**
+  di absensi guru, input nilai, leger, dan lembar daftar hadir cetak, tetapi
+  datanya tetap terarsip dan bisa **diaktifkan kembali** bila ternyata ia kembali.
+  Rekap absensi bulan berjalan tetap menampilkannya selama absensinya sudah
+  terlanjur tercatat, dengan penanda status — jadi angka bulan itu tidak hilang.
+- **Mutasi per siswa** (tombol ⇄ pada tiap baris) — satu tempat untuk memindahkan
+  rombel sekaligus mengubah status. Setiap perpindahan dicatat pada **riwayat
+  mutasi** siswa (terlihat di modal edit), berguna saat mengisi buku induk atau
+  laporan mutasi.
+- **Mutasi massal** lewat **Setelan → Daftar Rombel → ketuk nama rombel** (atau
+  tombol *Kelola* di menu Siswa): centang beberapa siswa lalu pindahkan ke rombel
+  mana pun, atau tarik siswa dari rombel lain. Ganti nama rombel juga tersedia dan
+  ikut memperbarui seluruh siswanya.
+- **Kenaikan Kelas** — proses akhir tahun untuk seluruh madrasah sekali jalan:
+  tiap rombel diberi rombel tujuan (otomatis diusulkan 7A→8A, 8A→9A, …), rombel
+  tingkat akhir dipilih **Luluskan**, dan siswa yang **tinggal kelas** cukup
+  dilepas centangnya. Tersedia opsi sekalian memajukan **tahun pelajaran** ke
+  tahun berikutnya semester Ganjil. Siswa yang diluluskan hanya berubah status
+  menjadi *Lulus* — leger dan jurnal tahun lalu tetap terbaca.
+- **Filter status** pada daftar siswa (Aktif saja / Semua status / Sudah keluar),
+  ikut terbawa ke **ekspor Excel** yang kini memuat kolom Status, Tanggal Status,
+  dan Keterangan. Kolom **Status** juga dikenali saat upload Excel, dan upload
+  ulang siswa lama **tidak menghapus** status mutasinya.
+
+Tombol **Hapus** tetap ada untuk data yang salah input. Untuk siswa yang benar-benar
+pindah atau berhenti, gunakan **Mutasi** agar rekap absensi dan nilai lamanya
+masih bisa dibaca.
 
 #### Rekap Nilai (tab Nilai di menu Rekap admin)
 
@@ -132,7 +169,7 @@ nantinya tinggal disalin ke aplikasi saat guru mendapat koneksi.
 | `jm_config/admin` | `{username, pwHash}` |
 | `jm_config/sekolah` | `{nama, tahunPelajaran, semester, kota, kepala, nipKepala, kktpMin, kktpMapel{mapel: 0..100}, bobot{formatif,sumatif,sas}, urutSiswa, gabungRombel, rombel[], mapel[]}` |
 | `jm_guru/{id}` | `{nama, nip, username, pwHash, mapel[]}` |
-| `jm_siswa/{id}` | `{nama, rombel, nisn}` |
+| `jm_siswa/{id}` | `{nama, rombel, nisn, status:'aktif'\|'pindah'\|'berhenti'\|'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}` |
 | `jm_jurnal/{id}` | jurnal + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
 | `jm_nilai/{id}` | satu kolom penilaian: `{guruId, mapel, rombel, rombelGabung[], tahunPelajaran, semester, jenis, nama, urut, nilai{siswaId: 0..100}}` |
 
@@ -142,7 +179,7 @@ nantinya tinggal disalin ke aplikasi saat guru mendapat koneksi.
 2. Segera ganti username/password admin di menu **Setelan**.
 3. Atur identitas madrasah, tahun pelajaran, kota, nama & NIP kepala madrasah (untuk kop/tanda tangan PDF), **pengaturan penilaian** (batas KKTP default & per mapel, bobot Nilai Akhir, urutan siswa — samakan dengan RDM), daftar rombel, dan daftar mapel.
 4. Tambahkan **akun guru** (password awal: `guru123`, bisa diatur sendiri oleh admin saat menambah/mengedit guru).
-5. Upload **data siswa** dari Excel (kolom: Nama, Rombel, NISN) atau input manual.
+5. Upload **data siswa** dari Excel (kolom: Nama, Rombel, NISN, dan Status opsional) atau input manual.
 6. Guru login dan mulai mengisi jurnal mengajar + absensi.
 
 ## Pengembangan Lokal
