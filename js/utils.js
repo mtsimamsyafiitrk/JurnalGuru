@@ -33,7 +33,7 @@ export function escArg(s) {
 }
 
 // "2026-07-29" → "Rabu, 29 Juli 2026"
-import { MONTHS, DF, KKTP_PREDIKAT } from "./constants.js";
+import { MONTHS, DF, KKTP_PREDIKAT, SISWA_STATUS_MAP } from "./constants.js";
 export function fmtTanggal(key) {
   if (!key) return '-';
   const [y, m, d] = key.split('-').map(Number);
@@ -51,6 +51,26 @@ export function cmpRombel(a, b) {
 // Urut nama siswa/guru (locale id).
 export function cmpNama(a, b) {
   return String(a.nama).localeCompare(String(b.nama), 'id');
+}
+
+// ── STATUS & MUTASI SISWA ──
+// Dokumen siswa lama belum punya field status — anggap saja aktif.
+export function statusSiswa(s) {
+  const k = s?.status || 'aktif';
+  return SISWA_STATUS_MAP[k] ? k : 'aktif';
+}
+
+export function siswaAktif(s) {
+  return statusSiswa(s) === 'aktif';
+}
+
+// Rombel tujuan kenaikan kelas: "7A" → "8A", "10B" → "11B". null bila
+// tingkatnya tak terbaca atau rombel tujuannya belum ada di daftar.
+export function rombelNaik(r, daftar) {
+  const t = tingkatOf(r);
+  if (t === null) return null;
+  const calon = `${t + 1}${String(r).slice(String(t).length)}`;
+  return (daftar || []).includes(calon) ? calon : null;
 }
 
 // ── KELAS GABUNGAN ──

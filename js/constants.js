@@ -81,6 +81,29 @@ export const ABSEN_STATUS = [
 
 export const ABSEN_MAP = Object.fromEntries(ABSEN_STATUS.map(s => [s.key, s]));
 
+// ── STATUS SISWA (mutasi) ──
+// Siswa yang pindah sekolah, berhenti, atau lulus TIDAK dihapus: jurnal,
+// absensi, dan nilai yang terlanjur mencatat namanya tetap utuh. Statusnya
+// diubah saja, sehingga namanya berhenti muncul di absensi/input nilai/cetakan
+// tetapi datanya tetap terarsip dan bisa diaktifkan kembali bila ia kembali.
+// ket = contoh isian kolom Keterangan pada modal Mutasi.
+export const SISWA_STATUS = [
+  { key: "aktif",    label: "Aktif",          color: "#5a9b86", bg: "#e8f4f0", ket: "" },
+  { key: "pindah",   label: "Pindah Sekolah", color: "#5a8aaa", bg: "#e5eef5", ket: "cth: pindah ke MTsN 1 Tarakan" },
+  { key: "berhenti", label: "Berhenti",       color: "#a86870", bg: "#f5e8ea", ket: "cth: berhenti atas permintaan orang tua" },
+  { key: "lulus",    label: "Lulus",          color: "#a8874d", bg: "#f5eedf", ket: "cth: lulus TP 2026/2027" },
+];
+
+export const SISWA_STATUS_MAP = Object.fromEntries(SISWA_STATUS.map(s => [s.key, s]));
+
+// Label aksi pada riwayat mutasi siswa (jejak perubahan rombel/status).
+export const MUTASI_LABEL = {
+  masuk: "Data dibuat",
+  pindah: "Pindah rombel",
+  naik: "Naik kelas",
+  status: "Ubah status",
+};
+
 // Default pengaturan sekolah (bisa diubah admin di menu Pengaturan).
 export const DEFAULT_SEKOLAH = {
   nama: "MTs Al Imam Asy-Syafi'i Tarakan",
