@@ -78,174 +78,188 @@ const kbcLabel = k => KBC_VALUES.find(v => v.key === k)?.label || k;
  * @returns {Promise<object>} instance jsPDF
  */
 export async function buildJurnalBulananPDF({ sekolah, guru, ym, list }) {
+  return buildJurnalPDF({ sekolah, periode: namaBulan(ym), bagian: [{ guru, list }] });
+}
+
+/**
+ * Laporan jurnal untuk satu atau beberapa guru dalam satu berkas; tiap guru
+ * mulai di halaman baru dengan kop, tabel, dan tanda tangannya sendiri.
+ * @param {object} o
+ * @param {string} o.periode  label periode, mis. "Juli 2026" atau "Seluruh Data"
+ * @param {Array}  o.bagian   [{guru, list}]
+ */
+export async function buildJurnalPDF({ sekolah, periode, bagian }) {
   const jsPDF = await ensurePDF();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const PW = doc.internal.pageSize.getWidth();   // 297 mm
   const PH = doc.internal.pageSize.getHeight();  // 210 mm
   const M = 12;                                  // margin kiri/kanan
-
-  const rows = [...list].sort((a, b) =>
-    (a.tanggal || '').localeCompare(b.tanggal || '') || (a.createdAt || 0) - (b.createdAt || 0));
-
-  // ── Kop madrasah (halaman 1) ──
-  doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(0, 0, 0);
-  doc.text('JURNAL MENGAJAR GURU', PW / 2, 15, { align: 'center' });
-  doc.setFontSize(12);
-  doc.text(wa(sekolah.nama || '').toUpperCase(), PW / 2, 21, { align: 'center' });
-  doc.setFont('helvetica', 'normal').setFontSize(9);
-  doc.text('Kurikulum Merdeka berbasis KBC (Kurikulum Berbasis Cinta)', PW / 2, 26, { align: 'center' });
-  doc.text(`Tahun Pelajaran ${wa(sekolah.tahunPelajaran || '-')}  -  Semester ${wa(sekolah.semester || '-')}`,
-    PW / 2, 30.5, { align: 'center' });
-  doc.setDrawColor(...SAGE).setLineWidth(0.8);
-  doc.line(M, 33, PW - M, 33);
-  doc.setLineWidth(0.25);
-  doc.line(M, 34.2, PW - M, 34.2);
-
-  // ── Identitas guru & periode (dua kolom) ──
-  const total = { H: 0, S: 0, I: 0, A: 0 };
-  for (const j of rows) {
-    const r = j.rekap || {};
-    for (const k of ['H', 'S', 'I', 'A']) total[k] += r[k] || 0;
-  }
-  const kiri = [
-    ['Nama Guru', wa(guru.nama || '-')],
-    ['NIP / NUPTK', wa(guru.nip || '-')],
-    ['Mata Pelajaran', wa((guru.mapel || []).join(', ') || '-')],
-  ];
-  const kanan = [
-    ['Bulan', namaBulan(ym)],
-    ['Jumlah Pertemuan', `${rows.length} pertemuan`],
-    ['Rekap Kehadiran', `H ${total.H}  |  S ${total.S}  |  I ${total.I}  |  A ${total.A}`],
-  ];
-  doc.setFontSize(9.5);
-  const barisIdentitas = (pairs, x, labelW) => pairs.forEach(([l, v], i) => {
-    const y = 41 + i * 5;
-    doc.setFont('helvetica', 'normal').text(l, x, y);
-    doc.text(':', x + labelW, y);
-    doc.setFont('helvetica', 'bold').text(v, x + labelW + 3, y, { maxWidth: 92 });
-  });
-  barisIdentitas(kiri, M, 30);
-  barisIdentitas(kanan, PW / 2 + 6, 33);
-
-  // Kop ringkas untuk setiap halaman selain halaman pertama.
-  const kopLanjutan = () => {
-    doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(0, 0, 0);
-    doc.text(`Jurnal Mengajar - ${wa(guru.nama || '')} - ${namaBulan(ym)} (lanjutan)`, M, 11);
-    doc.setDrawColor(...SAGE).setLineWidth(0.4);
-    doc.line(M, 12.8, PW - M, 12.8);
-  };
-
-  // ── Tabel jurnal ──
-  const head = [
-    [
-      { content: 'No', rowSpan: 2 },
-      { content: 'Hari / Tanggal', rowSpan: 2 },
-      { content: 'Jam\nke', rowSpan: 2 },
-      { content: 'Rombel', rowSpan: 2 },
-      { content: 'Mata Pelajaran', rowSpan: 2 },
-      { content: 'Materi & Tujuan Pembelajaran', rowSpan: 2 },
-      { content: 'Kegiatan / Metode / Asesmen', rowSpan: 2 },
-      { content: 'Integrasi Nilai Cinta (KBC)', rowSpan: 2 },
-      { content: 'Kehadiran', colSpan: 4 },
-    ],
-    ['H', 'S', 'I', 'A'],
-  ];
-
-  const body = rows.map((j, i) => {
-    const materi = [
-      wa(j.materi || '-'),
-      j.tujuan ? 'TP: ' + wa(j.tujuan) : '',
-    ].filter(Boolean).join('\n');
-    const kegiatan = [
-      wa(j.kegiatan || ''),
-      j.metode ? 'Metode: ' + wa(j.metode) : '',
-      j.asesmen ? 'Asesmen: ' + wa(j.asesmen) : '',
-    ].filter(Boolean).join('\n') || '-';
-    const kbc = [
-      (j.kbc || []).map(kbcLabel).join(', '),
-      j.kbcCatatan ? wa(j.kbcCatatan) : '',
-    ].filter(Boolean).join('\n') || '-';
-    // Kelas gabungan (7A+7B) diisi sekali, tetapi kehadirannya dicetak
-    // terpisah: tiap rombel satu baris di dalam sel — nama rombel dan angka
-    // H/S/I/A sejajar, sehingga jumlah pertemuan tetap apa adanya.
-    const rombel = rombelDoc(j);
-    const gabungan = rombel.length > 1;
-    const rekapR = j.rekapRombel || {};
-    const sel = (kunci) => gabungan
-      ? rombel.map(r => rekapR[r]?.[kunci] ?? 0).join('\n')
-      : (j.rekap?.[kunci] ?? 0);
-    return [
-      i + 1, tglSel(j.tanggal), wa(j.jamKe || '-'),
-      wa(rombel.join('\n') || j.rombel || '-'), wa(j.mapel || '-'),
-      materi, kegiatan, kbc,
-      sel('H'), sel('S'), sel('I'), sel('A'),
-    ];
-  });
-
-  doc.autoTable({
-    head, body,
-    startY: 58,
-    margin: { top: 16, left: M, right: M, bottom: 16 },
-    theme: 'grid',
-    styles: {
-      font: 'helvetica', fontSize: 7.2, cellPadding: 1.6, valign: 'top',
-      lineColor: [190, 190, 190], lineWidth: 0.15, textColor: [25, 25, 25], overflow: 'linebreak',
-    },
-    headStyles: {
-      fillColor: SAGE, textColor: [255, 255, 255], fontStyle: 'bold',
-      fontSize: 7.4, halign: 'center', valign: 'middle', lineColor: [255, 255, 255], lineWidth: 0.15,
-    },
-    alternateRowStyles: { fillColor: [246, 250, 248] },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 24 },
-      2: { cellWidth: 11, halign: 'center' },
-      3: { cellWidth: 13, halign: 'center' },
-      4: { cellWidth: 28 },
-      5: { cellWidth: 60 },
-      6: { cellWidth: 53 },
-      7: { cellWidth: 40 },
-      8: { cellWidth: 9, halign: 'center' },
-      9: { cellWidth: 9, halign: 'center' },
-      10: { cellWidth: 9, halign: 'center' },
-      11: { cellWidth: 9, halign: 'center' },
-    },
-    // Halaman lanjutan: judul ringkas agar tetap jelas saat dicetak terpisah.
-    didDrawPage: (data) => { if (data.pageNumber > 1) kopLanjutan(); },
-  });
-
-  // ── Catatan kelas gabungan + blok tanda tangan ──
-  // Rombel setingkat belajar di satu ruang: satu pertemuan dicatat sekali,
-  // kehadirannya dirinci per rombel pada baris yang bersesuaian.
-  const adaGabungan = rows.some(j => rombelDoc(j).length > 1);
-  const BLOK_H = 42 + (adaGabungan ? 8 : 0);
-  let y = (doc.lastAutoTable?.finalY || 58) + 10;
-  // Jangan sampai blok tanda tangan terpotong: pindahkan utuh ke halaman baru.
-  if (y + BLOK_H > PH - 14) { doc.addPage(); kopLanjutan(); y = 24; }
-  if (adaGabungan) {
-    doc.setFont('helvetica', 'italic').setFontSize(7.5).setTextColor(90, 90, 90);
-    doc.text('Catatan: rombel setingkat belajar dalam satu ruang, sehingga satu pertemuan dicatat sekali. '
-      + 'Kolom Rombel dan Kehadiran dirinci per rombel pada baris yang sama.', M, y, { maxWidth: PW - 2 * M });
-    doc.setTextColor(0, 0, 0);
-    y += 8;
-  }
-
-  const kota = wa(sekolah.kota || '').trim();
   const tglCetak = fmtTanggal(dk());
-  const kolomTtd = (x, baris1, baris2, nama, nip, align) => {
-    doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(0, 0, 0);
-    doc.text(baris1, x, y, { align });
-    doc.text(baris2, x, y + 5, { align });
-    doc.setFont('helvetica', 'bold');
-    const namaTeks = nama || '(..............................................)';
-    doc.text(namaTeks, x, y + 27, { align });
-    doc.setFont('helvetica', 'normal').setFontSize(8.5);
-    doc.text('NIP. ' + (nip || '.........................'), x, y + 32, { align });
-  };
-  kolomTtd(M, 'Mengetahui,', 'Kepala Madrasah',
-    wa(sekolah.kepala || ''), wa(sekolah.nipKepala || ''), 'left');
-  kolomTtd(PW - M, (kota ? kota + ', ' : '') + tglCetak, 'Guru Mata Pelajaran',
-    wa(guru.nama || ''), wa(guru.nip || ''), 'right');
+
+  bagian.forEach(({ guru, list }, idx) => {
+    if (idx) doc.addPage();
+    const rows = [...list].sort((a, b) =>
+      (a.tanggal || '').localeCompare(b.tanggal || '') || (a.createdAt || 0) - (b.createdAt || 0));
+
+    // ── Kop madrasah (halaman 1) ──
+    doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(0, 0, 0);
+    doc.text('JURNAL MENGAJAR GURU', PW / 2, 15, { align: 'center' });
+    doc.setFontSize(12);
+    doc.text(wa(sekolah.nama || '').toUpperCase(), PW / 2, 21, { align: 'center' });
+    doc.setFont('helvetica', 'normal').setFontSize(9);
+    doc.text('Kurikulum Merdeka berbasis KBC (Kurikulum Berbasis Cinta)', PW / 2, 26, { align: 'center' });
+    doc.text(`Tahun Pelajaran ${wa(sekolah.tahunPelajaran || '-')}  -  Semester ${wa(sekolah.semester || '-')}`,
+      PW / 2, 30.5, { align: 'center' });
+    doc.setDrawColor(...SAGE).setLineWidth(0.8);
+    doc.line(M, 33, PW - M, 33);
+    doc.setLineWidth(0.25);
+    doc.line(M, 34.2, PW - M, 34.2);
+
+    // ── Identitas guru & periode (dua kolom) ──
+    const total = { H: 0, S: 0, I: 0, A: 0 };
+    for (const j of rows) {
+      const r = j.rekap || {};
+      for (const k of ['H', 'S', 'I', 'A']) total[k] += r[k] || 0;
+    }
+    const kiri = [
+      ['Nama Guru', wa(guru.nama || '-')],
+      ['NIP / NUPTK', wa(guru.nip || '-')],
+      ['Mata Pelajaran', wa((guru.mapel || []).join(', ') || '-')],
+    ];
+    const kanan = [
+      ['Periode', wa(periode)],
+      ['Jumlah Pertemuan', `${rows.length} pertemuan`],
+      ['Rekap Kehadiran', `H ${total.H}  |  S ${total.S}  |  I ${total.I}  |  A ${total.A}`],
+    ];
+    doc.setFontSize(9.5);
+    const barisIdentitas = (pairs, x, labelW) => pairs.forEach(([l, v], i) => {
+      const y = 41 + i * 5;
+      doc.setFont('helvetica', 'normal').text(l, x, y);
+      doc.text(':', x + labelW, y);
+      doc.setFont('helvetica', 'bold').text(v, x + labelW + 3, y, { maxWidth: 92 });
+  });
+    barisIdentitas(kiri, M, 30);
+    barisIdentitas(kanan, PW / 2 + 6, 33);
+
+    // Kop ringkas untuk setiap halaman selain halaman pertama.
+    const kopLanjutan = () => {
+      doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor(0, 0, 0);
+      doc.text(`Jurnal Mengajar - ${wa(guru.nama || '')} - ${wa(periode)} (lanjutan)`, M, 11);
+      doc.setDrawColor(...SAGE).setLineWidth(0.4);
+      doc.line(M, 12.8, PW - M, 12.8);
+    };
+
+    // ── Tabel jurnal ──
+    const head = [
+      [
+        { content: 'No', rowSpan: 2 },
+        { content: 'Hari / Tanggal', rowSpan: 2 },
+        { content: 'Jam\nke', rowSpan: 2 },
+        { content: 'Rombel', rowSpan: 2 },
+        { content: 'Mata Pelajaran', rowSpan: 2 },
+        { content: 'Materi & Tujuan Pembelajaran', rowSpan: 2 },
+        { content: 'Kegiatan / Metode / Asesmen', rowSpan: 2 },
+        { content: 'Integrasi Nilai Cinta (KBC)', rowSpan: 2 },
+        { content: 'Kehadiran', colSpan: 4 },
+      ],
+      ['H', 'S', 'I', 'A'],
+    ];
+
+    const body = rows.map((j, i) => {
+      const materi = [
+        wa(j.materi || '-'),
+        j.tujuan ? 'TP: ' + wa(j.tujuan) : '',
+      ].filter(Boolean).join('\n');
+      const kegiatan = [
+        wa(j.kegiatan || ''),
+        j.metode ? 'Metode: ' + wa(j.metode) : '',
+        j.asesmen ? 'Asesmen: ' + wa(j.asesmen) : '',
+      ].filter(Boolean).join('\n') || '-';
+      const kbc = [
+        (j.kbc || []).map(kbcLabel).join(', '),
+        j.kbcCatatan ? wa(j.kbcCatatan) : '',
+      ].filter(Boolean).join('\n') || '-';
+      // Kelas gabungan (7A+7B) diisi sekali, tetapi kehadirannya dicetak
+      // terpisah: tiap rombel satu baris di dalam sel — nama rombel dan angka
+      // H/S/I/A sejajar, sehingga jumlah pertemuan tetap apa adanya.
+      const rombel = rombelDoc(j);
+      const gabungan = rombel.length > 1;
+      const rekapR = j.rekapRombel || {};
+      const sel = (kunci) => gabungan
+        ? rombel.map(r => rekapR[r]?.[kunci] ?? 0).join('\n')
+        : (j.rekap?.[kunci] ?? 0);
+      return [
+        i + 1, tglSel(j.tanggal), wa(j.jamKe || '-'),
+        wa(rombel.join('\n') || j.rombel || '-'), wa(j.mapel || '-'),
+        materi, kegiatan, kbc,
+        sel('H'), sel('S'), sel('I'), sel('A'),
+      ];
+    });
+
+    doc.autoTable({
+      head, body,
+      startY: 58,
+      margin: { top: 16, left: M, right: M, bottom: 16 },
+      theme: 'grid',
+      styles: {
+        font: 'helvetica', fontSize: 7.2, cellPadding: 1.6, valign: 'top',
+        lineColor: [190, 190, 190], lineWidth: 0.15, textColor: [25, 25, 25], overflow: 'linebreak',
+      },
+      headStyles: {
+        fillColor: SAGE, textColor: [255, 255, 255], fontStyle: 'bold',
+        fontSize: 7.4, halign: 'center', valign: 'middle', lineColor: [255, 255, 255], lineWidth: 0.15,
+      },
+      alternateRowStyles: { fillColor: [246, 250, 248] },
+      columnStyles: {
+        0: { cellWidth: 8, halign: 'center' },
+        1: { cellWidth: 24 },
+        2: { cellWidth: 11, halign: 'center' },
+        3: { cellWidth: 13, halign: 'center' },
+        4: { cellWidth: 28 },
+        5: { cellWidth: 60 },
+        6: { cellWidth: 53 },
+        7: { cellWidth: 40 },
+        8: { cellWidth: 9, halign: 'center' },
+        9: { cellWidth: 9, halign: 'center' },
+        10: { cellWidth: 9, halign: 'center' },
+        11: { cellWidth: 9, halign: 'center' },
+      },
+      // Halaman lanjutan: judul ringkas agar tetap jelas saat dicetak terpisah.
+      didDrawPage: (data) => { if (data.pageNumber > 1) kopLanjutan(); },
+    });
+
+    // ── Catatan kelas gabungan + blok tanda tangan ──
+    // Rombel setingkat belajar di satu ruang: satu pertemuan dicatat sekali,
+    // kehadirannya dirinci per rombel pada baris yang bersesuaian.
+    const adaGabungan = rows.some(j => rombelDoc(j).length > 1);
+    const BLOK_H = 42 + (adaGabungan ? 8 : 0);
+    let y = (doc.lastAutoTable?.finalY || 58) + 10;
+    // Jangan sampai blok tanda tangan terpotong: pindahkan utuh ke halaman baru.
+    if (y + BLOK_H > PH - 14) { doc.addPage(); kopLanjutan(); y = 24; }
+    if (adaGabungan) {
+      doc.setFont('helvetica', 'italic').setFontSize(7.5).setTextColor(90, 90, 90);
+      doc.text('Catatan: rombel setingkat belajar dalam satu ruang, sehingga satu pertemuan dicatat sekali. '
+        + 'Kolom Rombel dan Kehadiran dirinci per rombel pada baris yang sama.', M, y, { maxWidth: PW - 2 * M });
+      doc.setTextColor(0, 0, 0);
+      y += 8;
+    }
+
+    const kota = wa(sekolah.kota || '').trim();
+    const kolomTtd = (x, baris1, baris2, nama, nip, align) => {
+      doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(0, 0, 0);
+      doc.text(baris1, x, y, { align });
+      doc.text(baris2, x, y + 5, { align });
+      doc.setFont('helvetica', 'bold');
+      const namaTeks = nama || '(..............................................)';
+      doc.text(namaTeks, x, y + 27, { align });
+      doc.setFont('helvetica', 'normal').setFontSize(8.5);
+      doc.text('NIP. ' + (nip || '.........................'), x, y + 32, { align });
+    };
+    kolomTtd(M, 'Mengetahui,', 'Kepala Madrasah',
+      wa(sekolah.kepala || ''), wa(sekolah.nipKepala || ''), 'left');
+    kolomTtd(PW - M, (kota ? kota + ', ' : '') + tglCetak, 'Guru Mata Pelajaran',
+      wa(guru.nama || ''), wa(guru.nip || ''), 'right');
+  });
 
   // ── Nomor halaman (setelah jumlah halaman final diketahui) ──
   const n = doc.internal.getNumberOfPages();
