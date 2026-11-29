@@ -275,6 +275,28 @@
   </div>
 </div>
 
+<!-- Modal ekspor seluruh data jurnal (admin) -->
+<div id="modal-ekspor-semua" class="modal">
+  <div class="modal-box modal-lg">
+    <div class="modal-title"><span data-ico="download" data-size="17"></span> Ekspor Seluruh Data Jurnal</div>
+    <div class="hint" style="margin-bottom:12px">
+      Memuat <b>semua jurnal yang pernah tercatat</b> untuk guru yang dipilih. PDF berisi satu bagian per guru
+      (kop madrasah, tabel jurnal, kolom tanda tangan); Excel berisi seluruhnya dalam satu sheet.
+    </div>
+    <div class="input-wrap" style="margin-bottom:4px;display:flex;justify-content:space-between;align-items:center">
+      <label>Guru yang Diekspor</label>
+      <button class="btn-ghost" onclick="esPilihSemua()">Pilih / hapus semua</button>
+    </div>
+    <div id="es-guru" class="kbc-wrap" style="margin-bottom:12px"></div>
+    <div id="es-info" class="hint"></div>
+    <div class="modal-btns">
+      <button class="btn btn-gray" onclick="closeModal('modal-ekspor-semua')">Batal</button>
+      <button class="btn btn-sage" onclick="unduhEksporSemua('xlsx')">Unduh Excel</button>
+      <button class="btn btn-sage" onclick="unduhEksporSemua('pdf')">Unduh PDF</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal detail jurnal -->
 <div id="modal-jurnal" class="modal">
   <div class="modal-box modal-lg">

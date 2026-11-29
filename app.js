@@ -51,7 +51,7 @@ import {
 } from "./js/utils.js";
 import { showLoading, hideLoading, showToast, showScreen, openModal, closeModal, togglePw } from "./js/ui-helpers.js";
 import { ico, initIcons } from "./js/icons.js";
-import { buildJurnalBulananPDF, namaFilePDF, namaBulan, pdfDownload } from "./js/pdf-jurnal.js";
+import { buildJurnalBulananPDF, buildJurnalPDF, namaFilePDF, namaBulan, pdfDownload } from "./js/pdf-jurnal.js";
 import { buildFormulirPDF, namaFileFormulir } from "./js/pdf-form.js";
 
 // ── STATE ──
@@ -591,12 +591,16 @@ async function renderGRiwayat() {
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('book',15)} Riwayat Jurnal</span>
-        <button class="btn-ghost" onclick="exportPdfRiwayat()">${ico('download',13)} Ekspor PDF</button>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn-ghost" onclick="exportPdfRiwayat()">${ico('download',13)} PDF sebulan</button>
+          <button class="btn-ghost" onclick="exportSemuaRiwayat('pdf')">${ico('download',13)} PDF semua</button>
+          <button class="btn-ghost" onclick="exportSemuaRiwayat('xlsx')">${ico('download',13)} Excel semua</button>
+        </span>
       </div>
       <div class="filter-row">
         <input id="riw-bulan" class="input" type="month" value="${bulan}" onchange="gRiwayatBulan(this.value)"/>
       </div>
-      <div class="hint" style="margin-bottom:8px">Ekspor PDF menghasilkan laporan jurnal bulan terpilih lengkap dengan kop madrasah dan kolom tanda tangan, siap dicetak.</div>
+      <div class="hint" style="margin-bottom:8px"><b>PDF sebulan</b> menghasilkan laporan jurnal bulan terpilih; <b>PDF/Excel semua</b> memuat seluruh jurnal yang pernah Anda catat. PDF lengkap dengan kop madrasah dan kolom tanda tangan, siap dicetak.</div>
       <div id="riw-list"><div class="empty">Memuat...</div></div>
     </div>`;
   try {
@@ -2036,6 +2040,7 @@ async function renderAJurnal() {
         <span style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn-ghost" onclick="exportJurnalBulan()">${ico('download',13)} Excel sebulan</button>
           <button class="btn-ghost" onclick="exportPdfJurnalGuru()">${ico('download',13)} PDF per guru</button>
+          <button class="btn-ghost" onclick="openModalEksporSemua()">${ico('download',13)} Ekspor seluruh data</button>
           <button class="btn-ghost" onclick="openModalFormulir()">${ico('printer',13)} Formulir cetak</button>
         </span>
       </div>
@@ -2046,7 +2051,7 @@ async function renderAJurnal() {
           ${guruList.map(g => `<option value="${g.id}" ${g.id === guruF ? 'selected' : ''}>${esc(g.nama)}</option>`).join('')}
         </select>
       </div>
-      <div class="hint" style="margin-bottom:8px">Ekspor mengikuti <b>bulan dari tanggal</b> di atas. <b>Excel sebulan</b> memuat jurnal semua guru; <b>PDF per guru</b> mencetak laporan bulanan guru yang dipilih (kop madrasah + kolom tanda tangan).</div>
+      <div class="hint" style="margin-bottom:8px">Ekspor mengikuti <b>bulan dari tanggal</b> di atas. <b>Excel sebulan</b> memuat jurnal semua guru; <b>PDF per guru</b> mencetak laporan bulanan guru yang dipilih (kop madrasah + kolom tanda tangan). <b>Ekspor seluruh data</b> memuat semua jurnal yang pernah tercatat untuk guru-guru yang dipilih.</div>
       <div id="aj-list"><div class="empty">Memuat...</div></div>
     </div>`;
   try {
@@ -2070,40 +2075,98 @@ async function exportJurnalBulan() {
   showLoading('Menyiapkan ekspor...');
   try {
     const XLSX = await ensureXLSX();
-    const list = (await jurnalByRange(ym + '-01', ym + '-31'))
-      .sort((a, b) => a.tanggal.localeCompare(b.tanggal) || (a.guruNama || '').localeCompare(b.guruNama || ''));
+    const list = await jurnalByRange(ym + '-01', ym + '-31');
     if (!list.length) { hideLoading(); showToast('Tidak ada jurnal pada bulan ini.', false); return; }
-    const kbcLabel = k => KBC_VALUES.find(v => v.key === k)?.label || k;
-    // Satu pertemuan kelas gabungan menjadi satu baris per rombel, dengan
-    // kehadiran masing-masing — pengisian sekali, laporan tetap terpisah.
-    const rows = list.flatMap(j => {
-      const rombel = rombelDoc(j);
-      const rekapR = j.rekapRombel || rekapPerRombel(j.absen, rombel);
-      const isi = {
-        Mapel: j.mapel, Materi: j.materi, 'Tujuan Pembelajaran': j.tujuan || '',
-        Kegiatan: j.kegiatan || '', Metode: j.metode || '', Asesmen: j.asesmen || '',
-        'Nilai KBC': (j.kbc || []).map(kbcLabel).join(', '), 'Penerapan KBC': j.kbcCatatan || '',
-        Refleksi: j.refleksi || '',
-      };
-      return (rombel.length ? rombel : ['']).map(r => {
-        const k = (rombel.length > 1 ? rekapR[r] : j.rekap) || {};
-        return {
-          Tanggal: j.tanggal, 'Jam ke': j.jamKe || '', Guru: j.guruNama,
-          Rombel: r || j.rombel || '',
-          'Kelas Pengisian': rombel.length > 1 ? j.rombel : '',
-          ...isi,
-          Hadir: k.H ?? 0, Sakit: k.S ?? 0, Izin: k.I ?? 0, Alpa: k.A ?? 0,
-        };
-      });
-    }).sort((a, b) => a.Tanggal.localeCompare(b.Tanggal)
-      || String(a.Guru).localeCompare(String(b.Guru), 'id')
-      || cmpRombel(a.Rombel, b.Rombel));
-    const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Jurnal ' + ym);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(barisExcelJurnal(list)), 'Jurnal ' + ym);
     xlsxDownload(wb, `jurnal_mengajar_${ym}.xlsx`);
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
+}
+
+function barisExcelJurnal(list) {
+  const kbcLabel = k => KBC_VALUES.find(v => v.key === k)?.label || k;
+  // Satu pertemuan kelas gabungan menjadi satu baris per rombel, dengan
+  // kehadiran masing-masing — pengisian sekali, laporan tetap terpisah.
+  const rows = list.flatMap(j => {
+    const rombel = rombelDoc(j);
+    const rekapR = j.rekapRombel || rekapPerRombel(j.absen, rombel);
+    const isi = {
+      Mapel: j.mapel, Materi: j.materi, 'Tujuan Pembelajaran': j.tujuan || '',
+      Kegiatan: j.kegiatan || '', Metode: j.metode || '', Asesmen: j.asesmen || '',
+      'Nilai KBC': (j.kbc || []).map(kbcLabel).join(', '), 'Penerapan KBC': j.kbcCatatan || '',
+      Refleksi: j.refleksi || '',
+    };
+    return (rombel.length ? rombel : ['']).map(r => {
+      const k = (rombel.length > 1 ? rekapR[r] : j.rekap) || {};
+      return {
+        Tanggal: j.tanggal, 'Jam ke': j.jamKe || '', Guru: j.guruNama,
+        Rombel: r || j.rombel || '',
+        'Kelas Pengisian': rombel.length > 1 ? j.rombel : '',
+        ...isi,
+        Hadir: k.H ?? 0, Sakit: k.S ?? 0, Izin: k.I ?? 0, Alpa: k.A ?? 0,
+      };
+    });
+  }).sort((a, b) => a.Tanggal.localeCompare(b.Tanggal)
+    || String(a.Guru).localeCompare(String(b.Guru), 'id')
+    || cmpRombel(a.Rombel, b.Rombel));
+  return rows;
+}
+
+// ═══════════════════ EKSPOR SELURUH DATA JURNAL ═══════════════════
+// Guru: seluruh jurnal miliknya. Admin: seluruh jurnal guru-guru terpilih.
+// PDF memuat satu bagian (kop + tabel + tanda tangan) per guru.
+async function eksporSemuaJurnal(gurus, format) {
+  if (!gurus.length) { showToast('Pilih minimal satu guru.', false); return false; }
+  showLoading(format === 'pdf' ? 'Menyiapkan PDF...' : 'Menyiapkan ekspor...');
+  try {
+    const bagian = (await Promise.all(gurus.map(async guru => ({ guru, list: await jurnalByGuru(guru.id) }))))
+      .filter(b => b.list.length);
+    const total = bagian.reduce((a, b) => a + b.list.length, 0);
+    if (!total) { hideLoading(); showToast('Belum ada jurnal tercatat.', false); return false; }
+    const nama = gurus.length === 1 ? gurus[0].nama : `${gurus.length}_guru`;
+    if (format === 'pdf') {
+      const pdf = await buildJurnalPDF({ sekolah, periode: 'Seluruh Data', bagian });
+      pdfDownload(pdf, namaFilePDF(nama, 'semua'));
+    } else {
+      const XLSX = await ensureXLSX();
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(barisExcelJurnal(bagian.flatMap(b => b.list))), 'Jurnal');
+      xlsxDownload(wb, namaFilePDF(nama, 'semua').replace(/\.pdf$/, '.xlsx'));
+    }
+    showToast(`${total} jurnal dari ${bagian.length} guru diekspor.`);
+    hideLoading();
+    return true;
+  } catch (e) {
+    console.error(e);
+    showToast('Gagal ekspor. Periksa koneksi internet.', false);
+  }
+  hideLoading();
+  return false;
+}
+
+function exportSemuaRiwayat(format) { return eksporSemuaJurnal([currentUser], format); }
+
+let esGuru = new Set();
+function openModalEksporSemua() {
+  const f = document.getElementById('page-a-jurnal').dataset.guru;
+  esGuru = new Set(f ? [f] : guruList.map(g => g.id));
+  renderEsGuru();
+  openModal('modal-ekspor-semua');
+}
+function renderEsGuru() {
+  document.getElementById('es-guru').innerHTML = guruList.length
+    ? guruList.map(g => `<div class="chip ${esGuru.has(g.id) ? 'on' : ''}" onclick="esToggleGuru('${g.id}')">${esc(g.nama)}</div>`).join('')
+    : '<span class="hint">Belum ada data guru.</span>';
+  document.getElementById('es-info').textContent = `${esGuru.size} dari ${guruList.length} guru dipilih.`;
+}
+function esToggleGuru(id) { esGuru.has(id) ? esGuru.delete(id) : esGuru.add(id); renderEsGuru(); }
+function esPilihSemua() {
+  esGuru = esGuru.size === guruList.length ? new Set() : new Set(guruList.map(g => g.id));
+  renderEsGuru();
+}
+async function unduhEksporSemua(format) {
+  if (await eksporSemuaJurnal(guruList.filter(g => esGuru.has(g.id)), format)) closeModal('modal-ekspor-semua');
 }
 
 // ═══════════════════ EKSPOR PDF: JURNAL BULANAN PER GURU ═══════════════════
@@ -2986,7 +3049,8 @@ if ('serviceWorker' in navigator) {
 Object.assign(window, {
   setLoginRole, doLogin, doLogout, togglePw, gNav, aNav,
   renderAbsenList, setAbsen, setSemuaAbsen, toggleKbc, simpanJurnal, resetJurnalForm,
-  editJurnal, hapusJurnal, lihatJurnal, gRiwayatBulan, simpanProfilGuru,
+  editJurnal, hapusJurnal, lihatJurnal, gRiwayatBulan,
+  exportSemuaRiwayat, openModalEksporSemua, esToggleGuru, esPilihSemua, unduhEksporSemua, simpanProfilGuru,
   openModalGuru, toggleMgMapel, simpanGuru, resetPwGuru, hapusGuru,
   exportDataGuru, exportDataSiswa,
   aSiswaFilter, aSiswaFilterStatus, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
