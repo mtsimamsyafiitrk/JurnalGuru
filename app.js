@@ -2259,24 +2259,66 @@ async function prosesUploadSiswa() {
     const rombelAda = [...new Set([...asli.map(x => x.rombel), ...rombelListSiswa()])].filter(Boolean);
     const rencana = rencanaUploadSiswa(parsed, asli, rombelAda);
     hideLoading();
-    const nCocok = rencana.filter(x => x.id).length, baruList = rencana.filter(x => !x.id);
-    const nNisn = rencana.filter(x => x.nisnBaru).length;
-    const pindahList = rencana.filter(x => x.pindah), miripList = rencana.filter(x => x.mirip);
-    const daftar = isi => `<div class="hint" style="max-height:120px;overflow:auto;margin:2px 0 4px 12px">${isi.join('<br>')}</div>`;
-    confirmAction('Periksa Sebelum Upload',
-      `<b>${parsed.length}</b> baris terbaca.<br>
-       • <b>${nCocok}</b> cocok dengan siswa yang sudah ada${nNisn ? ` (NISN diisi/diperbarui: <b>${nNisn}</b>)` : ''}<br>
-       ${miripList.length ? `• <b>${miripList.length}</b> di antaranya beda ejaan — nama di aplikasi diganti sesuai berkas:${
-         daftar(miripList.map(x => `${esc(x.lama.nama)} → <b>${esc(x.p.nama)}</b>`))}` : ''}
-       ${pindahList.length ? `• <b>${pindahList.length}</b> pindah rombel sesuai berkas:${
-         daftar(pindahList.map(x => `${esc(x.p.nama)}: ${esc(x.lama.rombel)} → <b>${esc(x.p.rombel)}</b>`))}` : ''}
-       ${palsu.length ? `• <b>${palsu.length}</b> data ganda dari upload sebelumnya (NISN "L"/"P") dihapus<br>` : ''}
-       • <b>${baruList.length}</b> siswa baru${baruList.length ? `:<div class="hint" style="max-height:140px;overflow:auto;margin-top:4px">${
-         baruList.map(x => esc(x.p.nama) + ' (' + esc(x.p.rombel) + ')').join('<br>')}</div>` : ''}
-       <div class="hint" style="margin-top:6px">Siswa dicocokkan lewat NISN, atau nama bila NISN di aplikasi masih kosong.
-       Jika ada nama di daftar "baru" yang sebenarnya sudah ada, batalkan dan samakan ejaannya dulu.</div>`,
-      () => jalankanUploadSiswa(parsed, rencana, palsu));
+    tampilkanTinjauanUpload(parsed, rencana, palsu, asli);
   } catch (e) { console.error(e); hideLoading(); showToast('Gagal membaca file. Pastikan format .xlsx.', false); }
+}
+
+// Ringkasan sebelum menyimpan. Baris yang tidak cocok pasti (NISN / nama sama)
+// ditinjau admin: pilih "siswa baru" atau pasangkan ke siswa lama; sistem
+// sudah memilihkan yang paling mirip bila ada.
+function tampilkanTinjauanUpload(parsed, rencana, palsu, asli) {
+  const pasti = rencana.filter(x => x.id && !x.mirip);
+  // Yang sudah dipasangkan otomatis di atas, agar mudah diperiksa.
+  const tinjau = rencana.map((x, i) => ({ x, i })).filter(({ x }) => !x.id || x.mirip)
+    .sort((a, b) => b.x.mirip - a.x.mirip);
+  const terpakai = new Set(pasti.map(x => x.id));
+  const pool = asli.filter(s => !terpakai.has(s.id));
+  const nNisn = pasti.filter(x => x.nisnBaru).length;
+  const pindahList = pasti.filter(x => x.pindah);
+  const daftar = isi => `<div class="hint" style="max-height:110px;overflow:auto;margin:2px 0 4px 12px">${isi.join('<br>')}</div>`;
+  const pilihan = ({ x, i }) => {
+    const k = kunciNama(x.p.nama);
+    const calon = pool.map(s => ({ s, skor: miripNama(k, kunciNama(s.nama)) + (s.rombel === x.p.rombel ? 0.05 : 0) }))
+      .sort((a, b) => b.skor - a.skor);
+    return `
+      <div style="padding:7px 0;border-bottom:1px solid var(--bg2)">
+        <div style="font-weight:800;font-size:13px">${esc(x.p.nama)} <span class="hint">(${esc(x.p.rombel)}${x.p.nisn ? ' · NISN ' + esc(x.p.nisn) : ''})</span></div>
+        <select class="input up-pil" data-i="${i}" style="margin-top:4px;font-size:13px;padding:7px 10px">
+          <option value="">➕ Siswa baru</option>
+          <optgroup label="Siswa lama (paling mirip di atas)">
+            ${calon.map(({ s, skor }) => `<option value="${s.id}" ${s.id === x.id ? 'selected' : ''}>${esc(s.nama)} (${esc(s.rombel)})${
+              s.nisn ? ' · NISN ' + esc(s.nisn) : ''}${skor >= 0.6 ? ` · mirip ${Math.round(Math.min(1, skor) * 100)}%` : ''}</option>`).join('')}
+          </optgroup>
+        </select>
+      </div>`;
+  };
+  document.getElementById('mc-title').textContent = 'Periksa Sebelum Upload';
+  document.getElementById('mc-msg').innerHTML = `
+    <b>${parsed.length}</b> baris terbaca.<br>
+    • <b>${pasti.length}</b> cocok pasti (NISN / nama sama)${nNisn ? ` — NISN diisi/diperbarui: <b>${nNisn}</b>` : ''}<br>
+    ${pindahList.length ? `• <b>${pindahList.length}</b> pindah rombel sesuai berkas:${
+      daftar(pindahList.map(x => `${esc(x.p.nama)}: ${esc(x.lama.rombel)} → <b>${esc(x.p.rombel)}</b>`))}` : ''}
+    ${palsu.length ? `• <b>${palsu.length}</b> data ganda dari upload sebelumnya (NISN "L"/"P") dihapus<br>` : ''}
+    ${tinjau.length ? `
+    <div style="margin-top:8px"><b>${tinjau.length}</b> nama perlu dicek — pilih <b>Siswa baru</b> atau pasangkan ke siswa lama:</div>
+    <div class="hint" style="margin-bottom:2px">Sudah dipilihkan otomatis bila ada nama yang mirip. Nama &amp; NISN siswa lama akan diganti sesuai berkas.</div>
+    <div style="max-height:300px;overflow:auto">${tinjau.map(pilihan).join('')}</div>` : '• Tidak ada siswa baru.'}`;
+  document.getElementById('mc-ok').onclick = () => {
+    const dipilih = [...document.querySelectorAll('#mc-msg .up-pil')].map(el => ({ i: +el.dataset.i, id: el.value }));
+    const ids = dipilih.map(d => d.id).filter(Boolean);
+    const ganda = ids.find((id, n) => ids.indexOf(id) !== n);
+    if (ganda) {
+      showToast(`${siswaList.find(s => s.id === ganda)?.nama || 'Satu siswa'} dipilih untuk dua nama — pilih salah satu saja.`, false);
+      return;
+    }
+    for (const { i, id } of dipilih) {
+      const r = rencana[i], lama = id ? asli.find(s => s.id === id) : null;
+      Object.assign(r, { id: id || null, lama, pindah: !!(lama && lama.rombel && lama.rombel !== r.p.rombel) });
+    }
+    closeModal('modal-confirm');
+    jalankanUploadSiswa(parsed, rencana, palsu);
+  };
+  openModal('modal-confirm');
 }
 
 // Baca baris Excel → {nama, rombel, nisn, status}. Kolom dicari dari judulnya
@@ -2309,10 +2351,7 @@ function bacaBarisSiswa(rows) {
 // (tanpa beda huruf besar/spasi) bila NISN siswa itu di aplikasi masih kosong.
 // Penulisan rombel diseragamkan dengan yang sudah ada ("7A" = "7 A").
 function rencanaUploadSiswa(parsed, siswa, rombelAda) {
-  // Hanya huruf: "MUHAMMAD.AHMADIL" = "Muhammad Ahmadil".
-  const kunci = t => String(t || '').toUpperCase()
-    .replace(/\b(MUH|MOH|MHD|MUHAMAD|MOHAMAD|MOHAMMAD|MUHAMMED|M)\b\.?/g, 'MUHAMMAD') // singkatan umum
-    .replace(/[^A-Z]/g, '');
+  const kunci = kunciNama;
   const rombelKey = t => String(t).toUpperCase().replace(/\s+/g, '');
   const rombelMap = {};
   for (const r of rombelAda) rombelMap[rombelKey(r)] ??= r; // yang pertama menang
@@ -2352,6 +2391,13 @@ function rencanaUploadSiswa(parsed, siswa, rombelAda) {
   return hasil.map(({ p, s, mirip }) => ({ p, id: s?.id || null, lama: s || null, mirip: !!mirip,
     pindah: !!(s && s.rombel && s.rombel !== p.rombel),
     nisnBaru: !!(s && p.nisn && String(s.nisn || '') !== p.nisn) }));
+}
+
+// Hanya huruf: "MUHAMMAD.AHMADIL" = "Muhammad Ahmadil".
+function kunciNama(t) {
+  return String(t || '').toUpperCase()
+    .replace(/\b(MUH|MOH|MHD|MUHAMAD|MOHAMAD|MOHAMMAD|MUHAMMED|M)\b\.?/g, 'MUHAMMAD') // singkatan umum
+    .replace(/[^A-Z]/g, '');
 }
 
 // Kemiripan 0–1 berbasis jarak edit (Levenshtein).
