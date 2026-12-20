@@ -968,21 +968,18 @@ function nilaiFilter(key, val) {
   renderGNilai();
 }
 
+// Halaman Nilai guru dibuat ringkas: pilih kelas & mapel, lalu dua tab —
+// "Penilaian" (daftar kolom, satu baris per penilaian) dan "Leger & Ekspor".
 function renderNilaiIndex() {
   const el = nilaiPage();
   const { kelas, mapel } = nilaiCtx();
+  const view = el.dataset.view || 'penilaian';
   const mapelOpts = currentUser.mapel?.length ? currentUser.mapel : sekolah.mapel;
+  const siap = kelas && mapel;
+  const jml = siap ? kolomNilai(kelas, mapel).length : 0;
   el.innerHTML = `
-    <div class="card card-sage">
-      <div class="section-title">${ico('star', 15)} Nilai Siswa</div>
-      <div class="hint" style="margin-bottom:10px">
-        Alat bantu menyiapkan nilai sebelum diinput ke <b>RDM</b>. Satu penilaian di sini
-        sama dengan satu kolom di RDM. Aktif untuk TP <b>${esc(sekolah.tahunPelajaran)}</b>
-        semester <b>${esc(sekolah.semester)}</b>.
-        ${(kelas?.rombel.length || 0) > 1 ? `<br>Kelas <b>${esc(kelas.label)}</b> diisi sekali;
-          leger, salin kolom, dan ekspor tetap terpisah per rombel — samakan dengan RDM.` : ''}
-      </div>
-      <div class="filter-row" style="margin-bottom:0">
+    <div class="card card-sage" style="padding-bottom:12px">
+      <div class="filter-row" style="margin-bottom:${siap ? 10 : 0}px">
         <select class="input" onchange="nilaiFilter('kelas',this.value)">
           <option value="">— pilih kelas —</option>
           ${opsiKelas(kelasListSiswa(), kelas?.key || '')}
@@ -992,10 +989,54 @@ function renderNilaiIndex() {
           ${mapelOpts.map(m => `<option value="${esc(m)}" ${m === mapel ? 'selected' : ''}>${esc(m)}</option>`).join('')}
         </select>
       </div>
+      ${siap ? `<div class="tabbar">
+        <button class="btn-tab ${view === 'penilaian' ? 'active' : ''}" onclick="nilaiView('penilaian')">${ico('clipboard', 14)} Penilaian (${jml})</button>
+        <button class="btn-tab ${view === 'leger' ? 'active' : ''}" onclick="nilaiView('leger')">${ico('chart', 14)} Leger &amp; Ekspor</button>
+      </div>` : `<div class="hint" style="margin-top:8px">Alat bantu menyiapkan nilai sebelum diinput ke <b>RDM</b> —
+        TP ${esc(sekolah.tahunPelajaran)} semester ${esc(sekolah.semester)}. Pilih kelas dan mapel untuk mulai.</div>`}
     </div>
-    ${kelas && mapel
-      ? blokDaftarPenilaian(kelas, mapel) + blokLeger(kelas, mapel)
-      : `<div class="card"><div class="empty">Pilih kelas dan mata pelajaran untuk mulai menilai.</div></div>`}`;
+    ${siap ? (view === 'leger' ? blokLeger(kelas, mapel) : blokDaftarPenilaian(kelas, mapel)) : ''}`;
+}
+function nilaiView(v) { nilaiPage().dataset.view = v; renderNilaiIndex(); }
+function nilaiLegerRombel(r) { nilaiPage().dataset.lrombel = r; renderNilaiIndex(); }
+
+// Penilaian lama (sebelum kelas digabung) tercatat terpisah per rombel dengan
+// nama & jenis sama. Kelompokkan agar bisa digabung jadi satu kolom.
+function penilaianKembar(kelas, mapel) {
+  const peta = new Map();
+  for (const k of kolomNilai(kelas, mapel)) {
+    if (rombelDoc(k).length >= kelas.rombel.length) continue;
+    const kunci = `${k.jenis}|${String(k.nama).trim().toLowerCase()}`;
+    if (!peta.has(kunci)) peta.set(kunci, []);
+    peta.get(kunci).push(k);
+  }
+  return [...peta.values()].filter(g => g.length > 1);
+}
+
+function gabungkanPenilaian() {
+  const { kelas, mapel } = nilaiCtx();
+  const grup = penilaianKembar(kelas, mapel);
+  if (!grup.length) return;
+  confirmAction('Gabungkan Penilaian',
+    `${grup.length} penilaian tercatat terpisah per rombel (${grup.map(g => `<b>${esc(g[0].nama)}</b>`).join(', ')}).
+     Gabungkan menjadi satu kolom untuk ${esc(kelas.label)}? Semua nilai siswa tetap utuh.`, async () => {
+    showLoading('Menggabungkan...');
+    try {
+      for (const g of grup) {
+        const [utama, ...lain] = g;
+        const rombel = [...new Set(g.flatMap(rombelDoc))].sort(cmpRombel);
+        const data = { ...utama, rombel: rombel.length === kelas.rombel.length ? kelas.label : rombel.join('+'),
+          rombelGabung: rombel, nilai: Object.assign({}, ...g.map(k => k.nilai || {})), updatedAt: Date.now() };
+        delete data.id;
+        await setDoc(doc(fs, 'jm_nilai', utama.id), data);
+        for (const k of lain) await deleteDoc(doc(fs, 'jm_nilai', k.id));
+        nilaiList = nilaiList.filter(x => !lain.some(k => k.id === x.id)).map(x => x.id === utama.id ? { id: x.id, ...data } : x);
+      }
+      showToast('Penilaian digabungkan.');
+    } catch (e) { console.error(e); showToast('Gagal menggabungkan.', false); }
+    hideLoading();
+    renderNilaiIndex();
+  });
 }
 
 function blokDaftarPenilaian(kelas, mapel) {
@@ -1004,83 +1045,63 @@ function blokDaftarPenilaian(kelas, mapel) {
     return `<div class="card"><div class="empty">Belum ada data siswa untuk ${esc(kelas.label)}.<br>Hubungi admin untuk mengunggah data siswa.</div></div>`;
   }
   const gabungan = kelas.rombel.length > 1;
-  // Template RDM disusun per rombel, jadi tombol salin dipecah per rombel
-  // walau nilainya diisi sekali.
-  const tombolSalin = (k) => gabungan
-    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 0 10px 6px">
-         ${kelas.rombel.map(r => `<button class="btn-ghost" style="padding:5px 10px"
-           title="Salin nilai siswa ${esc(r)} untuk ditempel ke RDM"
-           onclick="salinKolom('${k.id}','${escArg(r)}')">${ico('copy', 12)} ${esc(r)}</button>`).join('')}
-       </div>`
-    : '';
+  const kembar = penilaianKembar(kelas, mapel);
+  const kode = { formatif: 'F', sumatif: 'SLM', sas: 'SAS' };
+  // Urut: Formatif → Sumatif LM → SAS, sama dengan urutan kolom di RDM.
+  const urut = NILAI_JENIS.flatMap(j => grup[j.key] || []);
   return `
     <div class="card">
-      <div class="section-title" style="justify-content:space-between">
-        <span>${ico('clipboard', 15)} Daftar Penilaian</span>
-        <span class="badge-mini">${siswa.length} siswa${gabungan ? ` · ${kelas.rombel.join(' + ')}` : ''}</span>
-      </div>
-      ${NILAI_JENIS.map(j => {
-        const list = grup[j.key] || [];
-        // SAS hanya satu per mapel per semester, sesuai RDM.
-        const bisaTambah = j.key !== 'sas' || !list.length;
-        return `
-        <div style="margin-bottom:14px">
-          <div style="font-size:12px;font-weight:800;margin-bottom:4px">${esc(j.label)}</div>
-          ${list.map(k => {
-            const terisi = siswa.filter(s => num(k.nilai?.[s.id]) !== null).length;
-            const lengkap = terisi === siswa.length;
-            const cakupan = rombelDoc(k);
-            // Penilaian lama yang cuma mencakup sebagian rombel ditandai,
-            // supaya guru tahu kenapa isiannya belum lengkap.
-            const sebagian = gabungan && cakupan.length < kelas.rombel.length;
-            return `<div class="item">
-              <div class="grow" style="cursor:pointer" onclick="bukaNilai('${k.id}')">
-                <div class="t1">${esc(k.nama)}</div>
-                <div class="t2" style="color:${lengkap ? '#5a9b86' : ''}">${terisi}/${siswa.length} siswa terisi${
-                  sebagian ? ` · hanya ${esc(cakupan.join(' + '))}` : ''}</div>
-              </div>
-              ${gabungan ? '' : `<button class="btn-icon" title="Salin kolom nilai" onclick="salinKolom('${k.id}')">${ico('copy', 16)}</button>`}
-              <button class="btn-icon" title="Isi / ubah nilai" onclick="bukaNilai('${k.id}')">${ico('pencil', 16)}</button>
-              <button class="btn-icon" title="Hapus penilaian" onclick="hapusNilai('${k.id}')">${ico('trash', 16)}</button>
-            </div>
-            ${tombolSalin(k)}`;
-          }).join('') || `<div class="hint" style="padding:2px 0 6px">Belum ada.</div>`}
-          ${bisaTambah ? `<button class="btn-ghost" onclick="bukaNilai('baru','${j.key}')">${ico('plus', 13)} Tambah ${esc(j.label)}</button>` : ''}
+      <button class="btn btn-sage" style="width:100%;margin-bottom:${urut.length ? 10 : 0}px" onclick="bukaNilai('baru')">${ico('plus', 15)} Penilaian Baru</button>
+      ${kembar.length ? `<div class="hint" style="background:#f5eedf;border-radius:10px;padding:8px 10px;margin-bottom:10px;display:flex;gap:8px;align-items:center;justify-content:space-between">
+        <span>${kembar.length} penilaian lama tercatat terpisah per rombel.</span>
+        <button class="btn-ghost" onclick="gabungkanPenilaian()">Gabungkan</button></div>` : ''}
+      ${urut.map(k => {
+        const terisi = siswa.filter(s => num(k.nilai?.[s.id]) !== null).length;
+        const lengkap = terisi === siswa.length;
+        const cakupan = rombelDoc(k);
+        const sebagian = gabungan && cakupan.length < kelas.rombel.length;
+        // Template RDM per rombel → tombol salin per rombel walau diisi sekali.
+        const salin = (gabungan ? cakupan : [null]).map(r =>
+          `<button class="btn-ghost" style="padding:4px 8px" title="Salin kolom${r ? ' ' + esc(r) : ''} untuk ditempel ke RDM"
+            onclick="event.stopPropagation();salinKolom('${k.id}'${r ? `,'${escArg(r)}'` : ''})">${ico('copy', 12)}${r ? ' ' + esc(r) : ''}</button>`).join('');
+        return `<div class="item" style="cursor:pointer;gap:8px" onclick="bukaNilai('${k.id}')">
+          <span class="badge-mini" style="min-width:34px;text-align:center">${kode[k.jenis] || '?'}</span>
+          <div class="grow" style="min-width:0">
+            <div class="t1">${esc(k.nama)}</div>
+            <div class="t2" style="color:${lengkap ? '#5a9b86' : ''}">${terisi}/${siswa.length} terisi${sebagian ? ` · hanya ${esc(cakupan.join(' + '))}` : ''}</div>
+          </div>
+          <span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${salin}</span>
+          <button class="btn-icon" title="Hapus penilaian" onclick="event.stopPropagation();hapusNilai('${k.id}')">${ico('trash', 16)}</button>
         </div>`;
-      }).join('')}
+      }).join('') || `<div class="empty" style="padding:14px 0 4px">Belum ada penilaian. Ketuk <b>Penilaian Baru</b> untuk mulai.</div>`}
+      ${urut.length ? `<div class="hint" style="margin-top:8px">Ketuk penilaian untuk mengisi/mengubah nilai. F = Formatif, SLM = Sumatif Lingkup Materi, SAS = Sumatif Akhir Semester.</div>` : ''}
     </div>`;
 }
-
-// Leger selalu ditampilkan PER ROMBEL — walau nilainya diisi sekali untuk
-// kelas gabungan — karena inilah yang dipindahkan ke RDM (per rombel).
 function blokLeger(kelas, mapel) {
   const { kolom, baris } = hitungLeger(kelas, mapel);
   if (!baris.length) return '';
   if (!kolom.length) {
-    return `<div class="card"><div class="empty">Belum ada penilaian. Tambahkan penilaian di atas untuk mulai mengisi nilai.</div></div>`;
+    return `<div class="card"><div class="empty">Belum ada penilaian. Tambahkan di tab <b>Penilaian</b>.</div></div>`;
   }
   const b = bobotNilai();
   const gabungan = kelas.rombel.length > 1;
+  const el = nilaiPage();
+  const rombel = kelas.rombel.includes(el.dataset.lrombel) ? el.dataset.lrombel : kelas.rombel[0];
   return `
     <div class="card">
-      <div class="section-title" style="justify-content:space-between">
-        <span>${ico('chart', 15)} Leger &amp; Deskripsi</span>
-        <span style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn-ghost" onclick="exportNilai()">${ico('download', 13)} Ekspor Excel</button>
-          <button class="btn-ghost" onclick="exportPdfNilai()">${ico('printer', 13)} PDF bertanda tangan</button>
-        </span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <button class="btn-ghost" onclick="exportNilai()">${ico('download', 13)} Ekspor Excel</button>
+        <button class="btn-ghost" onclick="exportPdfNilai()">${ico('printer', 13)} PDF bertanda tangan</button>
       </div>
       <div class="hint" style="margin-bottom:8px">
-        NA = ${b.formatif}% Formatif + ${b.sumatif}% Sumatif LM + ${b.sas}% SAS ·
-        batas tuntas KKTP ${esc(mapel)}: <b>${kktpUntuk(mapel)}</b>.
-        Bobot &amp; KKTP diatur admin di menu Setelan — samakan dengan menu <b>Bobot</b> di RDM.
-        Komponen yang belum dinilai tidak ikut dihitung.
-        ${gabungan ? 'Leger dipisah per rombel agar bisa disalin langsung ke template RDM.' : ''}
+        NA = ${b.formatif}% F + ${b.sumatif}% SLM + ${b.sas}% SAS · KKTP <b>${kktpUntuk(mapel)}</b>
+        (diatur admin). Komponen yang belum dinilai tidak ikut dihitung.
       </div>
-      ${kelas.rombel.map(r => tabelLeger(r, mapel, gabungan)).join('')}
+      ${gabungan ? `<div class="tabbar" style="margin-bottom:10px">${kelas.rombel.map(r =>
+        `<button class="btn-tab ${r === rombel ? 'active' : ''}" onclick="nilaiLegerRombel('${escArg(r)}')">${esc(r)}</button>`).join('')}</div>` : ''}
+      ${tabelLeger(rombel, mapel, false)}
     </div>`;
 }
-
 function tabelLeger(rombel, mapel, tampilJudul) {
   const { baris } = hitungLeger(kelasSatu(rombel), mapel);
   const angka = v => (v === null ? '–' : bulat(v));
@@ -1136,7 +1157,10 @@ function renderNilaiInput() {
   const baru = open === 'baru';
   const k = baru ? null : nilaiList.find(x => x.id === open);
   if (!baru && !k) { el.dataset.open = ''; renderNilaiIndex(); return; }
-  const jenis = baru ? (el.dataset.jenis || 'formatif') : k.jenis;
+  // SAS hanya satu per mapel per semester, sesuai RDM.
+  const adaSas = kolomNilai(kelas, mapel).some(x => x.jenis === 'sas');
+  let jenis = baru ? (el.dataset.jenis || 'formatif') : k.jenis;
+  if (baru && jenis === 'sas' && adaSas) jenis = 'formatif';
   const j = NILAI_JENIS_MAP[jenis] || NILAI_JENIS[0];
   const siswa = siswaKelasUrut(kelas);
   const gabungan = kelas.rombel.length > 1;
@@ -1149,7 +1173,7 @@ function renderNilaiInput() {
       <div class="input-wrap">
         <label>Jenis Penilaian</label>
         <select id="nk-jenis" class="input" ${baru ? '' : 'disabled'}>
-          ${NILAI_JENIS.map(x => `<option value="${x.key}" ${x.key === jenis ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
+          ${NILAI_JENIS.map(x => `<option value="${x.key}" ${x.key === jenis ? 'selected' : ''} ${baru && x.key === 'sas' && adaSas ? 'disabled' : ''}>${esc(x.label)}${baru && x.key === 'sas' && adaSas ? ' (sudah ada)' : ''}</option>`).join('')}
         </select>
       </div>
       <div class="input-wrap">
@@ -1262,6 +1286,9 @@ async function simpanNilaiKolom() {
   if (!nama) { showToast('Nama penilaian wajib diisi.', false); return; }
   const lama = open === 'baru' ? null : nilaiList.find(x => x.id === open);
   const jenis = lama ? lama.jenis : document.getElementById('nk-jenis').value;
+  if (!lama && jenis === 'sas' && kolomNilai(kelas, mapel).some(x => x.jenis === 'sas')) {
+    showToast('Sumatif Akhir Semester sudah ada untuk mapel ini.', false); return;
+  }
   const nilai = {};
   for (const [sid, v] of Object.entries(nilaiInputState)) {
     const n = num(v);
@@ -3534,7 +3561,7 @@ Object.assign(window, {
   rekapSet, exportRekap,
   bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
   pasteNilai, enterNilai,
-  nilaiFilter, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
+  nilaiFilter, nilaiView, nilaiLegerRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
   setAddItem, setDelItem, simpanSekolah, simpanAdmin, setKktpPlaceholder, setGabungRombel,
   kelolaRombel, renameRombel, migrasiSiswa, masukkanSiswa,
