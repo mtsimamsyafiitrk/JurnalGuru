@@ -57,6 +57,11 @@ lalu memindahkannya ke RDM tanpa mengetik ulang satu per satu.
   0–100. Nilai kosong berarti belum dinilai dan tidak ikut dihitung. Kelas
   gabungan (7A+7B) cukup diisi sekali; leger, salinan kolom, dan ekspornya
   tetap terpisah per rombel mengikuti template RDM.
+- **Halaman Nilai dua tab**: *Penilaian* (daftar ringkas, satu tombol
+  *Penilaian Baru*, tombol salin per rombel langsung di tiap baris) dan
+  *Leger & Ekspor* (pilih rombel lewat tab) — tidak perlu menggulir jauh.
+  Penilaian lama yang tercatat terpisah per rombel bisa disatukan dengan tombol
+  **Gabungkan**.
 - **Urutan siswa bisa disamakan dengan template Excel RDM** (Nama A–Z atau NISN,
   diatur admin) sehingga satu kolom nilai bisa disalin sekaligus tanpa tergeser.
 - **Input cepat**: tekan **Enter** untuk pindah ke siswa berikutnya, atau
