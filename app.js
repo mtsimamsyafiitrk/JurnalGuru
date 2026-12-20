@@ -10,9 +10,12 @@
 //            riwayat jurnal, rekap absensi, ganti password.
 //
 // Data Firestore (prefix jm_ agar tidak bentrok dengan data lama):
-//  jm_config/admin   {username, pwHash}
+//  jm_akun/{key}     {role:'admin'|'guru', username, guruId?, pwHash}
+//                    key = 'admin' | 'guru_<username>'. Tidak terbaca klien
+//                    (lihat firestore.rules) — hanya admin.
+//  jm_sesi/{authUid} {akun, pwHash, at} — sesi login per perangkat (Auth anonim)
 //  jm_config/sekolah {nama, tahunPelajaran, semester, gabungRombel, rombel[], mapel[]}
-//  jm_guru/{id}      {nama, nip, username, pwHash, mapel[]}
+//  jm_guru/{id}      {nama, nip, username, mapel[], ...profil}
 //  jm_siswa/{id}     {nama, rombel, nisn, status:'aktif'|'pindah'|'berhenti'|
 //                     'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}
 //  jm_jurnal/{id}    {guruId, guruNama, tanggal, jamKe, rombel, rombelGabung[],
@@ -36,7 +39,8 @@
 // ═══════════════════════════════════════════════════════════════
 
 import {
-  fs, doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where
+  fs, auth, doc, getDoc, setDoc, deleteDoc, updateDoc, deleteField, collection, getDocs, query, where,
+  signInAnonymously, signOut
 } from "./js/firebase.js";
 import {
   MONTHS, TODAY, ADMIN_DEFAULT_PW, GURU_DEFAULT_PW,
@@ -73,7 +77,6 @@ let nilaiDirty = false;        // ada isian nilai yang belum disimpan
 let nilaiSemua = [];           // seluruh jm_nilai (admin) — untuk rekap & monitoring
 let nilaiSemuaLoaded = false;
 
-const SESSION_KEY = 'jm_session';
 
 // ── FIRESTORE HELPERS ──
 async function loadSekolah() {
@@ -84,8 +87,8 @@ async function saveSekolahDoc(data) {
   sekolah = { ...sekolah, ...data };
   await setDoc(doc(fs, 'jm_config', 'sekolah'), sekolah);
 }
-async function getAdminDoc() {
-  const d = await getDoc(doc(fs, 'jm_config', 'admin'));
+async function getAkun(key) {
+  const d = await getDoc(doc(fs, 'jm_akun', key));
   return d.exists() ? d.data() : null;
 }
 async function loadGuru() {
@@ -105,8 +108,14 @@ async function jurnalByTanggal(dateKey) {
   const snap = await getDocs(query(collection(fs, 'jm_jurnal'), where('tanggal', '==', dateKey)));
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
+// Nilai hanya dimuat untuk TP & semester berjalan — data semester lama tidak
+// ditampilkan di mana pun, jadi tidak perlu ikut diunduh (hemat kuota baca).
+function qNilaiAktif(...extra) {
+  return query(collection(fs, 'jm_nilai'), ...extra,
+    where('tahunPelajaran', '==', sekolah.tahunPelajaran), where('semester', '==', sekolah.semester));
+}
 async function loadNilai(guruId) {
-  const snap = await getDocs(query(collection(fs, 'jm_nilai'), where('guruId', '==', guruId)));
+  const snap = await getDocs(qNilaiAktif(where('guruId', '==', guruId)));
   nilaiList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 async function jurnalByRange(start, end) {
@@ -270,44 +279,135 @@ function loginErr(msg) {
 }
 function hideLoginErr() { document.getElementById('login-err').style.display = 'none'; }
 
+// ── Sesi ──
+// Login = Auth anonim + dokumen jm_sesi/{uid} berisi hash password. Firestore
+// hanya menerima sesi bila hash-nya cocok dengan jm_akun (lihat firestore.rules),
+// jadi peran admin tidak bisa dipalsukan dari browser.
+function kunciAkun(role, username) { return role === 'admin' ? 'admin' : 'guru_' + username; }
+
+async function tulisSesi(akun, pwHash) {
+  if (!auth.currentUser) await signInAnonymously(auth);
+  await setDoc(doc(fs, 'jm_sesi', auth.currentUser.uid), { akun, pwHash, at: Date.now() });
+}
+
+// Akun versi lama (hash password di jm_guru / jm_config/admin). Hanya bisa
+// terbaca sebelum firestore.rules dipasang; dipakai sekali untuk memindahkan
+// akun ke jm_akun. Setelah rules aktif, pembacaan ini ditolak → null.
+async function akunLama(role, username, pwHash, password) {
+  if (role === 'admin') {
+    let adm = null;
+    try { const d = await getDoc(doc(fs, 'jm_config', 'admin')); adm = d.exists() ? d.data() : null; }
+    catch (e) { adm = null; } // ditolak rules: anggap instalasi baru (rules tetap menolak bila admin sudah ada)
+    const ok = adm ? username === adm.username && pwHash === adm.pwHash
+      : username === 'admin' && password === ADMIN_DEFAULT_PW;
+    return ok ? { role: 'admin', username, pwHash } : null;
+  }
+  try {
+    const snap = await getDocs(query(collection(fs, 'jm_guru'), where('username', '==', username)));
+    const g = snap.docs.find(d => d.data().pwHash === pwHash);
+    return g ? { role: 'guru', username, guruId: g.id, pwHash } : null;
+  } catch (e) { return null; }
+}
+
+// Admin pertama kali masuk setelah pembaruan: pindahkan semua hash password
+// guru ke jm_akun lalu hapus dari jm_guru (yang bisa dibaca semua guru).
+async function migrasiAkunLama() {
+  for (const g of guruList.filter(g => g.pwHash && g.username)) {
+    const ref = doc(fs, 'jm_akun', kunciAkun('guru', g.username));
+    if (!(await getDoc(ref)).exists())
+      await setDoc(ref, { role: 'guru', username: g.username, guruId: g.id, pwHash: g.pwHash });
+    await updateDoc(doc(fs, 'jm_guru', g.id), { pwHash: deleteField() });
+    delete g.pwHash;
+  }
+  try { await deleteDoc(doc(fs, 'jm_config', 'admin')); } catch (e) { /* sudah tidak ada */ }
+}
+
+async function guruByUsername(username) {
+  const snap = await getDocs(query(collection(fs, 'jm_guru'), where('username', '==', username)));
+  return snap.docs.length ? { id: snap.docs[0].id, ...snap.docs[0].data() } : null;
+}
+
+// Sesi tersimpan valid → isi currentUser. Membaca data yang dijaga rules
+// sekaligus menguji bahwa sesi masih diterima (password belum direset,
+// akun belum dihapus).
+async function pulihkanSesi(akun, pwHash) {
+  if (akun === 'admin') {
+    const a = await getAkun('admin');
+    if (!a || a.pwHash !== pwHash) return false;
+    currentUser = { role: 'admin' };
+    return true;
+  }
+  const g = await guruByUsername(akun.replace(/^guru_/, ''));
+  if (!g) return false;
+  currentUser = { role: 'guru', ...g };
+  return true;
+}
+
 async function doLogin() {
-  const username = document.getElementById('l-user').value.trim();
+  const username = document.getElementById('l-user').value.trim().toLowerCase();
   const password = document.getElementById('l-pass').value;
   if (!username || !password) { loginErr('Username dan password wajib diisi.'); return; }
   showLoading('Memeriksa akun...');
   try {
     const pwHash = await hashPw(password);
-    if (loginRole === 'admin') {
-      const adm = await getAdminDoc();
-      const okUser = adm ? username === adm.username : username === 'admin';
-      const okPw = adm ? pwHash === adm.pwHash : password === ADMIN_DEFAULT_PW;
-      if (!okUser || !okPw) { hideLoading(); loginErr('Username atau password admin salah.'); return; }
-      currentUser = { role: 'admin' };
-    } else {
-      await loadGuru();
-      const found = guruList.find(g => g.username === username && g.pwHash === pwHash);
-      if (!found) { hideLoading(); loginErr('Username atau password salah.'); return; }
-      currentUser = { role: 'guru', ...found };
+    const key = kunciAkun(loginRole, username);
+    // Rules aktif: sesi hanya diterima bila hash cocok. Rules belum dipasang:
+    // sesi selalu diterima, jadi dicocokkan manual dengan jm_akun di bawah.
+    let ditolak = false;
+    try { await tulisSesi(key, pwHash); } catch (e) {
+      if (String(e.code).startsWith('auth/')) throw e;
+      ditolak = true;
     }
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ role: currentUser.role, id: currentUser.id || null }));
+    let a;
+    try { a = await getAkun(key); } catch (e) { a = undefined; } // undefined = tak boleh dibaca (rules aktif)
+    let ok;
+    if (a) ok = !ditolak && a.pwHash === pwHash && a.username === username;
+    else if (a === undefined && !ditolak) ok = true;
+    else {
+      // Belum ada di jm_akun → coba akun format lama, lalu pindahkan.
+      const lama = await akunLama(loginRole, username, pwHash, password);
+      ok = false;
+      if (lama) {
+        try { await setDoc(doc(fs, 'jm_akun', key), lama); await tulisSesi(key, pwHash); ok = true; }
+        catch (e) { console.error(e); }
+      }
+    }
+    if (!ok || !(await pulihkanSesi(key, pwHash))) {
+      try { await keluarSesi(); } catch (e) { /* abaikan */ }
+      hideLoading();
+      loginErr(loginRole === 'admin' ? 'Username atau password admin salah.' : 'Username atau password salah.');
+      return;
+    }
     document.getElementById('l-pass').value = '';
     hideLoginErr();
     await enterApp();
   } catch (e) {
     console.error(e);
-    loginErr('Terjadi kesalahan koneksi. Coba lagi.');
+    loginErr(String(e.code).startsWith('auth/')
+      ? 'Login anonim Firebase belum aktif. Admin: aktifkan Authentication → Sign-in method → Anonymous.'
+      : 'Terjadi kesalahan koneksi. Coba lagi.');
   }
   hideLoading();
 }
 
-function doLogout() {
-  localStorage.removeItem(SESSION_KEY);
+async function keluarSesi() {
+  if (auth.currentUser) {
+    try { await deleteDoc(doc(fs, 'jm_sesi', auth.currentUser.uid)); } catch (e) { /* sesi sudah tidak ada */ }
+    await signOut(auth);
+  }
+}
+
+async function doLogout() {
   currentUser = null;
   showScreen('login');
+  try { await keluarSesi(); } catch (e) { console.error(e); }
 }
 
 async function enterApp() {
   await Promise.all([loadSekolah(), loadSiswa(), currentUser.role === 'admin' ? loadGuru() : Promise.resolve()]);
+  if (currentUser.role === 'admin') {
+    try { await migrasiAkunLama(); } catch (e) { console.error('Migrasi akun gagal', e); }
+  }
   document.getElementById('login-school').textContent = sekolah.nama;
   if (currentUser.role === 'admin') {
     document.getElementById('a-header-sub').textContent =
@@ -725,9 +825,9 @@ function siswaKelasUrut(kelas) {
 
 // Kolom penilaian yang mencakup kelas terpilih, pada TP & semester berjalan.
 // Satu kolom kelas gabungan (7A+7B) muncul juga saat leger dipecah per rombel.
-function kolomNilai(kelas, mapel) {
+function kolomNilai(kelas, mapel, sumber = nilaiList) {
   const rombel = kelas?.rombel || [];
-  return nilaiList
+  return sumber
     .filter(n => n.mapel === mapel && rombel.some(r => docPunyaRombel(n, r))
       && n.tahunPelajaran === sekolah.tahunPelajaran && n.semester === sekolah.semester)
     .sort((a, b) => (a.urut || 0) - (b.urut || 0) || String(a.nama).localeCompare(String(b.nama), 'id'));
@@ -754,8 +854,9 @@ function hitungNA(rf, rs, sas) {
   return bagian.reduce((a, [v, w]) => a + v * w, 0) / total;
 }
 
-function hitungLeger(kelas, mapel) {
-  const kolom = kolomNilai(kelas, mapel);
+// sumber: nilaiList (guru) atau nilaiAktif() (admin, lintas guru).
+function hitungLeger(kelas, mapel, sumber = nilaiList) {
+  const kolom = kolomNilai(kelas, mapel, sumber);
   const grup = { formatif: [], sumatif: [], sas: [] };
   for (const k of kolom) if (grup[k.jenis]) grup[k.jenis].push(k);
   const siswa = siswaKelasUrut(kelas);
@@ -996,7 +1097,8 @@ function renderNilaiInput() {
         <span>${ico('star', 15)} Isian Nilai</span>
         <span class="badge-mini" id="nilai-terisi">${jumlahTerisi()}/${siswa.length} terisi</span>
       </div>
-      <div class="hint">Skala 0–100. Kosongkan bila siswa belum dinilai — nilai kosong tidak ikut dihitung.${
+      <div class="hint">Skala 0–100. Kosongkan bila siswa belum dinilai — nilai kosong tidak ikut dihitung.
+        <b>Enter</b> pindah ke siswa berikutnya. Satu kolom dari Excel bisa langsung <b>ditempel</b> di kotak siswa pertama.${
         gabungan ? ' Diisi sekali untuk ' + esc(kelas.rombel.join(' + ')) + '; leger & ekspor tetap terpisah per rombel.' : ''}</div>
       <div style="margin:10px 0">
         ${barisInputNilai(kelas) || '<div class="empty">Belum ada data siswa untuk kelas ini.</div>'}
@@ -1024,9 +1126,10 @@ function barisInputNilai(kelas) {
         <div class="absen-row">
           <div style="width:22px;text-align:right;font-size:12px;font-weight:800;color:var(--muted)">${no}</div>
           <div class="absen-nama">${esc(s.nama)}<div class="absen-nisn">NISN ${esc(s.nisn || '-')}</div></div>
-          <input class="input nilai-inp" type="number" min="0" max="100" inputmode="numeric"
-            value="${esc(nilaiInputState[s.id] ?? '')}"
-            oninput="setNilaiInput('${s.id}',this.value)" onchange="normalNilai('${s.id}',this)"/>
+          <input class="input nilai-inp" type="number" min="0" max="100" inputmode="numeric" enterkeyhint="next"
+            data-sid="${s.id}" value="${esc(nilaiInputState[s.id] ?? '')}"
+            oninput="setNilaiInput('${s.id}',this.value)" onchange="normalNilai('${s.id}',this)"
+            onpaste="pasteNilai(event,this)" onkeydown="enterNilai(event,this)"/>
         </div>`;
       }).join('');
   }).join('');
@@ -1037,6 +1140,33 @@ function setNilaiInput(sid, val) {
   nilaiDirty = true;
   const badge = document.getElementById('nilai-terisi');
   if (badge) badge.textContent = `${jumlahTerisi()}/${Object.keys(nilaiInputState).length} terisi`;
+}
+
+// Tempel satu kolom dari Excel/koreksian: nilai dibagikan ke kotak ini dan
+// kotak-kotak di bawahnya, satu baris = satu siswa (urutan seperti layar).
+function pasteNilai(e, inp) {
+  const teks = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+  const baris = teks.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+  if (baris.length < 2) return; // satu angka: biarkan perilaku tempel biasa
+  e.preventDefault();
+  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const mulai = semua.indexOf(inp);
+  const sisa = semua.slice(mulai, mulai + baris.length);
+  sisa.forEach((el, i) => {
+    el.value = baris[i].split('\t')[0].trim().replace(',', '.');
+    normalNilai(el.dataset.sid, el);
+  });
+  const lebih = baris.length - sisa.length;
+  showToast(`${sisa.length} nilai ditempel${lebih > 0 ? `, ${lebih} baris berlebih diabaikan` : ''}.`, lebih <= 0);
+}
+
+// Enter → pindah ke siswa berikutnya (cepat saat mengetik dari kertas).
+function enterNilai(e, inp) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const next = semua[semua.indexOf(inp) + 1];
+  if (next) { next.focus(); next.select(); } else inp.blur();
 }
 
 // Rapikan isian saat kursor meninggalkan kotak: bulat & dijepit ke 0–100.
@@ -1289,7 +1419,7 @@ async function simpanProfilGuru() {
   } catch (e) { console.error(e); showToast('Gagal menyimpan.', false); }
   hideLoading();
 }
-function stripId(u) { const { id, role, ...rest } = u; return rest; }
+function stripId(u) { const { id, role, pwHash, ...rest } = u; return rest; }
 
 // ═══════════════════ ADMIN: BERANDA ═══════════════════
 async function renderAHome() {
@@ -1451,11 +1581,16 @@ async function simpanGuru() {
   try {
     const id = editGuruId || uid();
     const old = editGuruId ? guruList.find(g => g.id === editGuruId) : null;
+    const keyLama = old ? kunciAkun('guru', old.username) : null;
+    const akunLamaDoc = keyLama ? await getAkun(keyLama) : null;
     const pwHash = passBaru ? await hashPw(passBaru)
-      : (old ? old.pwHash : await hashPw(GURU_DEFAULT_PW));
+      : (akunLamaDoc?.pwHash || old?.pwHash || await hashPw(GURU_DEFAULT_PW));
     // Merge dengan data lama agar profil (data diri/pendidikan) yang diisi guru tidak hilang.
-    const { id: _oldId, ...oldData } = old || {};
-    await setDoc(doc(fs, 'jm_guru', id), { ...oldData, nama, nip, username, pwHash, mapel: [...mgMapelState] });
+    // Hash password disimpan terpisah di jm_akun yang tidak bisa dibaca guru.
+    const { id: _oldId, pwHash: _oldPw, ...oldData } = old || {};
+    await setDoc(doc(fs, 'jm_guru', id), { ...oldData, nama, nip, username, mapel: [...mgMapelState] });
+    await setDoc(doc(fs, 'jm_akun', kunciAkun('guru', username)), { role: 'guru', username, guruId: id, pwHash });
+    if (keyLama && keyLama !== kunciAkun('guru', username)) await deleteDoc(doc(fs, 'jm_akun', keyLama));
     await loadGuru();
     closeModal('modal-guru');
     showToast(old
@@ -1472,9 +1607,8 @@ function resetPwGuru(id) {
     showLoading('Mereset...');
     try {
       const pwHash = await hashPw(GURU_DEFAULT_PW);
-      const { id: _, ...data } = g;
-      await setDoc(doc(fs, 'jm_guru', id), { ...data, pwHash });
-      await loadGuru();
+      // Sesi guru yang sedang login otomatis tidak berlaku (hash berubah).
+      await setDoc(doc(fs, 'jm_akun', kunciAkun('guru', g.username)), { role: 'guru', username: g.username, guruId: id, pwHash });
       showToast('Password direset ke ' + GURU_DEFAULT_PW);
     } catch (e) { showToast('Gagal mereset.', false); }
     hideLoading();
@@ -1486,6 +1620,7 @@ function hapusGuru(id) {
   confirmAction('Hapus Akun Guru', `Akun <b>${esc(g.nama)}</b> akan dihapus (jurnal yang sudah dibuat tetap tersimpan). Lanjutkan?`, async () => {
     showLoading('Menghapus...');
     try {
+      await deleteDoc(doc(fs, 'jm_akun', kunciAkun('guru', g.username)));
       await deleteDoc(doc(fs, 'jm_guru', id));
       await loadGuru();
       showToast('Akun guru dihapus.');
@@ -2401,7 +2536,7 @@ async function exportRekap(pageId, guruOnly) {
 // guru hanya memuat miliknya sendiri.
 
 async function loadNilaiSemua() {
-  const snap = await getDocs(collection(fs, 'jm_nilai'));
+  const snap = await getDocs(qNilaiAktif());
   nilaiSemua = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
@@ -2443,25 +2578,109 @@ function rekapKelengkapan() {
       || a.mapel.localeCompare(b.mapel, 'id'));
 }
 
-// Leger satu rombel lintas mapel: NA tiap mapel per siswa.
+// Leger satu rombel lintas mapel: NA tiap mapel per siswa. Dihitung dengan
+// hitungLeger yang sama dengan menu guru, sehingga angkanya pasti sama.
 function legerRombel(rombel) {
   const list = nilaiAktif().filter(n => docPunyaRombel(n, rombel));
   const mapelSet = [...new Set(list.map(n => n.mapel))].sort((a, b) => a.localeCompare(b, 'id'));
   const siswa = urutkanSiswa(siswaByRombel(rombel), sekolah.urutSiswa);
-  const baris = siswa.map(s => {
-    const na = {};
-    for (const m of mapelSet) {
-      const kol = list.filter(n => n.mapel === m);
-      const val = k => num(k.nilai?.[s.id]);
-      const sasK = kol.find(k => k.jenis === 'sas');
-      na[m] = bulat(hitungNA(
-        rata(kol.filter(k => k.jenis === 'formatif').map(val)),
-        rata(kol.filter(k => k.jenis === 'sumatif').map(val)),
-        sasK ? val(sasK) : null));
-    }
-    return { s, na };
-  });
+  const per = Object.fromEntries(mapelSet.map(m => [m, hitungLeger(kelasSatu(rombel), m, list).baris]));
+  const baris = siswa.map((s, i) => ({
+    s, na: Object.fromEntries(mapelSet.map(m => [m, bulat(per[m][i]?.na)])),
+  }));
   return { mapelSet, siswa, baris };
+}
+
+// ── EKSPOR RDM (admin) ──
+// Admin yang menginput ke RDM: satu lembar per mapel berisi seluruh kolom
+// penilaian + NA + predikat + deskripsi, urutan siswa sama dengan template RDM.
+function barisRDM(rombel, mapel, sumber) {
+  const { grup, baris } = hitungLeger(kelasSatu(rombel), mapel, sumber);
+  const kolom = NILAI_JENIS.flatMap(j => (grup[j.key] || []).map(k => ({ k, judul: `${j.sheet}: ${k.nama}` })));
+  const dipakai = new Set();
+  for (const c of kolom) { let l = c.judul, n = 2; while (dipakai.has(l)) l = `${c.judul} (${n++})`; dipakai.add(l); c.judul = l; }
+  return baris.map((r, i) => {
+    const o = { No: i + 1, NISN: r.s.nisn || '', Nama: r.s.nama };
+    for (const c of kolom) o[c.judul] = num(c.k.nilai?.[r.s.id]) ?? '';
+    return { ...o, 'Nilai Akhir': bulat(r.na) ?? '', Predikat: r.predikat?.label || '', Deskripsi: r.deskripsi };
+  });
+}
+
+function namaSheetUnik(wb, dasar) {
+  const bersih = dasar.replace(/[\\/?*[\]:]/g, ' ').trim();
+  let n = bersih.slice(0, 31), i = 2;
+  while (wb.SheetNames.includes(n)) { const suf = ` (${i++})`; n = bersih.slice(0, 31 - suf.length) + suf; }
+  return n;
+}
+
+// Mapel × rombel yang nilainya diisi lebih dari satu guru: kolomnya digabung
+// di ekspor — tampilkan peringatan agar admin mengecek sebelum input RDM.
+function nilaiGandaGuru() {
+  const peta = new Map();
+  for (const n of nilaiAktif()) for (const r of rombelDoc(n)) {
+    const k = `${n.mapel} · ${r}`;
+    if (!peta.has(k)) peta.set(k, new Set());
+    peta.get(k).add(n.guruId);
+  }
+  return [...peta.entries()].filter(([, g]) => g.size > 1)
+    .map(([k, g]) => `${k} (${[...g].map(namaGuru).join(', ')})`);
+}
+
+async function exportRDM() {
+  const el = document.getElementById('page-a-rekap');
+  const pilihRombel = el.dataset.xrombel || '';
+  const pilihMapel = el.dataset.xmapel || '';
+  const daftarRombel = pilihRombel ? [pilihRombel] : rombelListSiswa();
+  showLoading('Menyiapkan ekspor RDM...');
+  try {
+    const XLSX = await ensureXLSX();
+    const wb = XLSX.utils.book_new();
+    for (const rombel of daftarRombel) {
+      const list = nilaiAktif().filter(n => docPunyaRombel(n, rombel));
+      const mapelSet = [...new Set(list.map(n => n.mapel))]
+        .filter(m => !pilihMapel || m === pilihMapel).sort((a, b) => a.localeCompare(b, 'id'));
+      for (const m of mapelSet) {
+        const rows = barisRDM(rombel, m, list);
+        if (!rows.length) continue;
+        const ws = XLSX.utils.json_to_sheet(rows);
+        XLSX.utils.book_append_sheet(wb, ws, namaSheetUnik(wb, pilihRombel ? m : `${rombel} ${m}`));
+      }
+    }
+    if (!wb.SheetNames.length) { hideLoading(); showToast('Belum ada nilai untuk pilihan ini.', false); return; }
+    const bagian = [pilihRombel || 'semua-rombel', pilihMapel ? pilihMapel.replace(/\W+/g, '') : 'semua-mapel'];
+    xlsxDownload(wb, `RDM_${bagian.join('_')}_${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}.xlsx`);
+    showToast(`${wb.SheetNames.length} lembar mapel diekspor.`);
+  } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
+  hideLoading();
+}
+
+function blokEksporRDM() {
+  const el = document.getElementById('page-a-rekap');
+  const xr = el.dataset.xrombel || '', xm = el.dataset.xmapel || '';
+  const ganda = nilaiGandaGuru();
+  return `
+    <div class="card card-sage">
+      <div class="section-title">${ico('download', 15)} Ekspor untuk Input RDM</div>
+      <div class="hint" style="margin-bottom:8px">
+        Satu lembar Excel per mapel: No, NISN, Nama, setiap kolom penilaian
+        (Formatif, Sumatif LM, SAS), Nilai Akhir, Predikat, dan Deskripsi —
+        urutan siswa mengikuti Setelan (${esc(URUT_SISWA.find(u => u.key === sekolah.urutSiswa)?.label || 'Nama')}).
+        Salin kolomnya ke template RDM.
+      </div>
+      <div class="filter-row">
+        <select class="input" onchange="rekapSet('page-a-rekap','xrombel',this.value,false)">
+          <option value="">Semua rombel</option>
+          ${rombelListSiswa().map(r => `<option value="${esc(r)}" ${r === xr ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+        </select>
+        <select class="input" onchange="rekapSet('page-a-rekap','xmapel',this.value,false)">
+          <option value="">Semua mapel</option>
+          ${(sekolah.mapel || []).map(m => `<option value="${esc(m)}" ${m === xm ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+        </select>
+      </div>
+      ${ganda.length ? `<div class="hint" style="color:#a86870;margin-bottom:8px">
+        Dinilai lebih dari satu guru (kolomnya digabung): ${ganda.map(esc).join('; ')}.</div>` : ''}
+      <button class="btn btn-sage" style="width:100%" onclick="exportRDM()">${ico('download', 14)} Unduh Excel RDM</button>
+    </div>`;
 }
 
 async function renderARekapNilai() {
@@ -2476,7 +2695,7 @@ async function renderARekapNilai() {
 
   const rows = rekapKelengkapan();
   const rombel = el.dataset.nrombel || '';
-  body.innerHTML = `
+  body.innerHTML = blokEksporRDM() + `
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('clipboard', 15)} Kelengkapan Penilaian</span>
@@ -2566,6 +2785,12 @@ function renderDetailNilai(kunci) {
         batas tuntas KKTP <b>${kktpUntuk(mapel)}</b>. Tampilan ini hanya baca —
         perubahan nilai tetap lewat akun guru yang bersangkutan.
       </div>
+      ${kolom.length ? `<div class="hint" style="margin-top:8px">Salin satu kolom (urutan siswa sama dengan template RDM):</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+        ${kolom.map(k => `<button class="btn-ghost" onclick="salinDetailNilai('${escArg(kunci)}','${k.id}')">${ico('copy', 13)} ${esc(k.nama)}</button>`).join('')}
+        <button class="btn-ghost" onclick="salinDetailNilai('${escArg(kunci)}','na')">${ico('copy', 13)} Nilai Akhir</button>
+        <button class="btn-ghost" onclick="salinDetailNilai('${escArg(kunci)}','deskripsi')">${ico('copy', 13)} Deskripsi</button>
+      </div>` : ''}
     </div>
     <div class="card">
       ${kolom.length ? `<div class="table-wrap"><table class="tbl">
@@ -2582,6 +2807,19 @@ function renderDetailNilai(kunci) {
         </tr>`).join('')}
       </table></div>` : '<div class="empty">Belum ada penilaian.</div>'}
     </div>`;
+}
+
+// Salin satu kolom dari rincian admin: penilaian guru itu saja, ditambah
+// NA & deskripsi yang dihitung dari penilaian guru tersebut.
+function salinDetailNilai(kunci, kol) {
+  const [guruId, mapel, rombel] = kunci.split('|');
+  const sumber = nilaiAktif().filter(n => n.guruId === guruId);
+  const { baris } = hitungLeger(kelasSatu(rombel), mapel, sumber);
+  if (!baris.length) { showToast('Belum ada siswa.', false); return; }
+  if (kol === 'na') { salinTeks(baris.map(r => bulat(r.na) ?? '').join('\n'), `NA ${mapel} ${rombel} disalin.`); return; }
+  if (kol === 'deskripsi') { salinTeks(baris.map(r => r.deskripsi).join('\n'), `Deskripsi ${mapel} ${rombel} disalin.`); return; }
+  const k = sumber.find(x => x.id === kol);
+  if (k) salinTeks(baris.map(r => num(k.nilai?.[r.s.id]) ?? '').join('\n'), `Kolom "${k.nama}" (${rombel}) disalin.`);
 }
 
 async function exportRekapNilai() {
@@ -2739,7 +2977,7 @@ function renderASet() {
       <div class="input-wrap"><label>Ulangi Password Baru</label><input id="adm-pw2" class="input" type="password"/><button class="eye" onclick="togglePw('adm-pw2',this)">${ico('eye',16)}</button></div>
       <button class="btn btn-teal" style="width:100%" onclick="simpanAdmin()">Simpan Akun Admin</button>
     </div>`;
-  getAdminDoc().then(adm => { document.getElementById('adm-user').value = adm?.username || 'admin'; }).catch(() => {});
+  getAkun('admin').then(adm => { document.getElementById('adm-user').value = adm?.username || 'admin'; }).catch(() => {});
 }
 
 // Ringkasan kelas gabungan untuk ditampilkan di Setelan, mis. "7A+7B · 8A+8B".
@@ -2867,7 +3105,10 @@ async function simpanAdmin() {
   if (pw !== pw2) { showToast('Konfirmasi password tidak cocok.', false); return; }
   showLoading('Menyimpan...');
   try {
-    await setDoc(doc(fs, 'jm_config', 'admin'), { username, pwHash: await hashPw(pw) });
+    const pwHash = await hashPw(pw);
+    await setDoc(doc(fs, 'jm_akun', 'admin'), { role: 'admin', username, pwHash });
+    // Hash berubah → sesi perangkat ini diperbarui agar tidak ikut tertolak.
+    await tulisSesi('admin', pwHash);
     showToast('Akun admin diperbarui.');
     document.getElementById('adm-pw').value = '';
     document.getElementById('adm-pw2').value = '';
@@ -3019,23 +3260,17 @@ async function init() {
   initIcons();
   // Enter → login
   document.getElementById('l-pass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+  localStorage.removeItem('jm_session'); // sesi format lama (bisa dipalsukan) — tidak dipakai lagi
   try {
-    const sess = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-    if (sess) {
-      if (sess.role === 'admin') {
-        currentUser = { role: 'admin' };
+    await auth.authStateReady();
+    if (auth.currentUser) {
+      const d = await getDoc(doc(fs, 'jm_sesi', auth.currentUser.uid));
+      if (d.exists() && await pulihkanSesi(d.data().akun, d.data().pwHash)) {
         await enterApp(); hideLoading(); return;
       }
-      if (sess.role === 'guru' && sess.id) {
-        const d = await getDoc(doc(fs, 'jm_guru', sess.id));
-        if (d.exists()) {
-          currentUser = { role: 'guru', id: sess.id, ...d.data() };
-          await enterApp(); hideLoading(); return;
-        }
-        localStorage.removeItem(SESSION_KEY);
-      }
+      await keluarSesi();
     }
-  } catch (e) { console.error(e); }
+  } catch (e) { console.error(e); try { await keluarSesi(); } catch (_) { /* abaikan */ } }
   showScreen('login');
   hideLoading();
 }
@@ -3061,7 +3296,8 @@ Object.assign(window, {
   exportPdfRiwayat, exportPdfJurnalGuru,
   openModalFormulir, mfToggleRombel, unduhFormulirPDF,
   rekapSet, exportRekap,
-  aRekapTab, bukaDetailNilai, tutupDetailNilai, exportRekapNilai,
+  aRekapTab, bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
+  pasteNilai, enterNilai,
   nilaiFilter, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
   setAddItem, setDelItem, simpanSekolah, simpanAdmin, setKktpPlaceholder, setGabungRombel,

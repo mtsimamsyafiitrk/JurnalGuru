@@ -53,6 +53,9 @@ lalu memindahkannya ke RDM tanpa mengetik ulang satu per satu.
   tetap terpisah per rombel mengikuti template RDM.
 - **Urutan siswa bisa disamakan dengan template Excel RDM** (Nama A–Z atau NISN,
   diatur admin) sehingga satu kolom nilai bisa disalin sekaligus tanpa tergeser.
+- **Input cepat**: tekan **Enter** untuk pindah ke siswa berikutnya, atau
+  **tempel satu kolom dari Excel**/rekap koreksian di kotak siswa pertama —
+  nilai otomatis terbagi ke siswa di bawahnya, satu baris satu siswa.
 - **Salin per kolom** ke papan klip (satu nilai per baris) — untuk di-*paste*
   langsung ke satu kolom di template RDM. Tersedia juga untuk kolom NA dan deskripsi.
 - **Leger & deskripsi**: rata-rata tiap komponen, Nilai Akhir berbobot, predikat
@@ -122,6 +125,16 @@ masih bisa dibaca.
 
 #### Rekap Nilai (tab Nilai di menu Rekap admin)
 
+- **Ekspor untuk Input RDM** — admin (yang menginput ke RDM) mengunduh satu
+  berkas Excel berisi **satu lembar per mapel** (per rombel × mapel bila semua
+  rombel dipilih): No, NISN, Nama, setiap kolom penilaian (`Formatif: …`,
+  `Sumatif LM: …`, `SAS: …`), Nilai Akhir, Predikat, dan Deskripsi. Bisa
+  difilter satu rombel dan/atau satu mapel. Bila satu mapel di satu rombel
+  dinilai lebih dari satu guru, muncul peringatan karena kolomnya digabung.
+- **Salin per kolom dari rincian** — di rincian nilai satu guru, tiap
+  penilaian, Nilai Akhir, dan Deskripsi punya tombol salin untuk ditempel
+  langsung ke kolom RDM.
+
 - **Kelengkapan penilaian** — satu baris per guru × rombel × mapel: berapa
   penilaian tiap jenis sudah dibuat dan berapa persen siswa sudah dinilai.
   Kolom SAS bertanda merah bila Sumatif Akhir Semester belum dibuat, sehingga
@@ -166,12 +179,39 @@ nantinya tinggal disalin ke aplikasi saat guru mendapat koneksi.
 
 | Koleksi/Dokumen | Isi |
 |---|---|
-| `jm_config/admin` | `{username, pwHash}` |
+| `jm_akun/{key}` | `{role, username, guruId?, pwHash}` — `key` = `admin` atau `guru_<username>`; hanya admin yang bisa membaca |
+| `jm_sesi/{authUid}` | `{akun, pwHash, at}` — sesi login per perangkat |
 | `jm_config/sekolah` | `{nama, tahunPelajaran, semester, kota, kepala, nipKepala, kktpMin, kktpMapel{mapel: 0..100}, bobot{formatif,sumatif,sas}, urutSiswa, gabungRombel, rombel[], mapel[]}` |
-| `jm_guru/{id}` | `{nama, nip, username, pwHash, mapel[]}` |
+| `jm_guru/{id}` | `{nama, nip, username, mapel[], …profil}` (tanpa password) |
 | `jm_siswa/{id}` | `{nama, rombel, nisn, status:'aktif'\|'pindah'\|'berhenti'\|'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}` |
 | `jm_jurnal/{id}` | jurnal + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
 | `jm_nilai/{id}` | satu kolom penilaian: `{guruId, mapel, rombel, rombelGabung[], tahunPelajaran, semester, jenis, nama, urut, nilai{siswaId: 0..100}}` |
+
+## Keamanan — wajib dipasang
+
+Login memakai **Firebase Auth anonim** + dokumen sesi yang divalidasi
+**`firestore.rules`**: hash password disimpan di `jm_akun` yang tidak bisa
+dibaca guru, peran admin tidak bisa dipalsukan dari browser, guru hanya bisa
+menulis jurnal/nilainya sendiri, dan sesi otomatis tidak berlaku bila
+password direset atau akun dihapus. Ini penting agar jurnal & nilai sah
+dipakai sebagai bukti akreditasi.
+
+Urutan pemasangan (sekali saja, saat pembaruan ini pertama kali dipakai):
+
+1. **Firebase Console → Authentication → Sign-in method → aktifkan Anonymous.**
+   Lakukan *sebelum* versi baru dibuka, karena tanpa ini semua login gagal.
+2. Terbitkan versi aplikasi ini.
+3. **Admin login sekali.** Aplikasi otomatis memindahkan semua akun lama
+   (hash password di `jm_guru` dan `jm_config/admin`) ke `jm_akun`, lalu
+   menghapus hash dari `jm_guru`. Username & password tidak berubah.
+4. **Firebase Console → Firestore Database → Rules**: salin isi
+   [`firestore.rules`](firestore.rules), lalu **Publish**. Sebelum langkah ini,
+   basis data masih terbuka seperti sebelumnya.
+
+Semua guru akan diminta login ulang sekali (sesi lama di `localStorage` tidak
+dipakai lagi).
+
+Aturan diuji dengan Firestore Emulator — lihat `tests/firestore-rules.test.mjs`.
 
 ## Memulai
 
