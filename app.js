@@ -2260,10 +2260,16 @@ async function prosesUploadSiswa() {
     const rencana = rencanaUploadSiswa(parsed, asli, rombelAda);
     hideLoading();
     const nCocok = rencana.filter(x => x.id).length, baruList = rencana.filter(x => !x.id);
-    const nPindah = rencana.filter(x => x.pindah).length, nNisn = rencana.filter(x => x.nisnBaru).length;
+    const nNisn = rencana.filter(x => x.nisnBaru).length;
+    const pindahList = rencana.filter(x => x.pindah), miripList = rencana.filter(x => x.mirip);
+    const daftar = isi => `<div class="hint" style="max-height:120px;overflow:auto;margin:2px 0 4px 12px">${isi.join('<br>')}</div>`;
     confirmAction('Periksa Sebelum Upload',
       `<b>${parsed.length}</b> baris terbaca.<br>
-       • <b>${nCocok}</b> cocok dengan siswa yang sudah ada${nNisn ? ` (NISN diisi/diperbarui: <b>${nNisn}</b>)` : ''}${nPindah ? `, <b>${nPindah}</b> pindah rombel` : ''}<br>
+       • <b>${nCocok}</b> cocok dengan siswa yang sudah ada${nNisn ? ` (NISN diisi/diperbarui: <b>${nNisn}</b>)` : ''}<br>
+       ${miripList.length ? `• <b>${miripList.length}</b> di antaranya beda ejaan — nama di aplikasi diganti sesuai berkas:${
+         daftar(miripList.map(x => `${esc(x.lama.nama)} → <b>${esc(x.p.nama)}</b>`))}` : ''}
+       ${pindahList.length ? `• <b>${pindahList.length}</b> pindah rombel sesuai berkas:${
+         daftar(pindahList.map(x => `${esc(x.p.nama)}: ${esc(x.lama.rombel)} → <b>${esc(x.p.rombel)}</b>`))}` : ''}
        ${palsu.length ? `• <b>${palsu.length}</b> data ganda dari upload sebelumnya (NISN "L"/"P") dihapus<br>` : ''}
        • <b>${baruList.length}</b> siswa baru${baruList.length ? `:<div class="hint" style="max-height:140px;overflow:auto;margin-top:4px">${
          baruList.map(x => esc(x.p.nama) + ' (' + esc(x.p.rombel) + ')').join('<br>')}</div>` : ''}
@@ -2303,7 +2309,10 @@ function bacaBarisSiswa(rows) {
 // (tanpa beda huruf besar/spasi) bila NISN siswa itu di aplikasi masih kosong.
 // Penulisan rombel diseragamkan dengan yang sudah ada ("7A" = "7 A").
 function rencanaUploadSiswa(parsed, siswa, rombelAda) {
-  const kunci = t => String(t || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  // Hanya huruf: "MUHAMMAD.AHMADIL" = "Muhammad Ahmadil".
+  const kunci = t => String(t || '').toUpperCase()
+    .replace(/\b(MUH|MOH|MHD|MUHAMAD|MOHAMAD|MOHAMMAD|MUHAMMED|M)\b\.?/g, 'MUHAMMAD') // singkatan umum
+    .replace(/[^A-Z]/g, '');
   const rombelKey = t => String(t).toUpperCase().replace(/\s+/g, '');
   const rombelMap = {};
   for (const r of rombelAda) rombelMap[rombelKey(r)] ??= r; // yang pertama menang
@@ -2315,7 +2324,7 @@ function rencanaUploadSiswa(parsed, siswa, rombelAda) {
     byNama.set(k, [...(byNama.get(k) || []), s]);
   }
   const terpakai = new Set();
-  return parsed.map(p => {
+  const hasil = parsed.map(p => {
     p.rombel = rombelMap[rombelKey(p.rombel)] || p.rombel;
     let s = p.nisn && byNisn.get(p.nisn);
     if (!s) {
@@ -2325,10 +2334,37 @@ function rencanaUploadSiswa(parsed, siswa, rombelAda) {
       s = calon.length === 1 ? calon[0] : serombel.length === 1 ? serombel[0] : null;
     }
     if (s) terpakai.add(s.id);
-    return { p, id: s?.id || null, lama: s || null,
-      pindah: !!(s && s.rombel && s.rombel !== p.rombel),
-      nisnBaru: !!(s && p.nisn && String(s.nisn || '') !== p.nisn) };
+    return { p, s };
   });
+  // Putaran kedua: ejaan sedikit berbeda (mis. "HIBATTULAH" vs "HIBATULLAH").
+  // Hanya siswa ber-NISN kosong yang belum terpasang, utamakan serombel, dan
+  // hanya bila satu calon jelas paling mirip.
+  for (const h of hasil) {
+    if (h.s) continue;
+    const kp = kunci(h.p.nama);
+    const calon = siswa.filter(x => !x.nisn && !terpakai.has(x.id))
+      .map(x => ({ x, skor: miripNama(kp, kunci(x.nama)) + (x.rombel === h.p.rombel ? 0.05 : 0) }))
+      .sort((a, b) => b.skor - a.skor);
+    if (calon[0] && calon[0].skor >= 0.85 && (!calon[1] || calon[0].skor - calon[1].skor >= 0.05)) {
+      h.s = calon[0].x; h.mirip = true; terpakai.add(h.s.id);
+    }
+  }
+  return hasil.map(({ p, s, mirip }) => ({ p, id: s?.id || null, lama: s || null, mirip: !!mirip,
+    pindah: !!(s && s.rombel && s.rombel !== p.rombel),
+    nisnBaru: !!(s && p.nisn && String(s.nisn || '') !== p.nisn) }));
+}
+
+// Kemiripan 0–1 berbasis jarak edit (Levenshtein).
+function miripNama(a, b) {
+  if (!a || !b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[b.length] / Math.max(a.length, b.length);
 }
 
 async function jalankanUploadSiswa(parsed, rencana, palsu = []) {
