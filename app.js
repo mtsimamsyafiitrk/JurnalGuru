@@ -1796,12 +1796,16 @@ function ketStatus(s) {
 
 function aSiswaCtx() {
   const el = document.getElementById('page-a-siswa');
-  return { el, rombel: el.dataset.rombel || '', status: el.dataset.status || 'aktif' };
+  // Bawaan: rombel pertama, agar daftar tidak memuat seluruh siswa sekaligus.
+  const rombel = el.dataset.rombel ?? (rombelListSiswa()[0] || '');
+  return { el, rombel, status: el.dataset.status || 'aktif', cari: (el.dataset.cari || '').trim().toLowerCase() };
 }
 // Daftar yang sedang ditampilkan — dipakai juga oleh ekspor Excel.
 function aSiswaList() {
-  const { rombel, status } = aSiswaCtx();
-  let list = rombel ? siswaByRombelSemua(rombel) : siswaList;
+  const { rombel, status, cari } = aSiswaCtx();
+  // Pencarian menelusuri semua rombel.
+  let list = cari ? siswaList.filter(s => s.nama.toLowerCase().includes(cari) || String(s.nisn || '').includes(cari))
+    : rombel ? siswaByRombelSemua(rombel) : siswaList;
   if (status === 'aktif') list = list.filter(siswaAktif);
   else if (status === 'nonaktif') list = list.filter(s => !siswaAktif(s));
   else if (status !== 'semua') list = list.filter(s => statusSiswa(s) === status);
@@ -1810,22 +1814,21 @@ function aSiswaList() {
 
 function renderASiswa() {
   const { el, rombel: filter, status } = aSiswaCtx();
-  const list = aSiswaList();
   const nonAktif = siswaNonAktifList().length;
+  const pilihan = [...rombelListSiswa(), ''];
   el.innerHTML = `
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
-        <span>${ico('grad',15)} Data Siswa <span class="badge-mini">${list.length}${list.length !== siswaList.length ? ' / ' + siswaList.length : ''}</span></span>
+        <span>${ico('grad',15)} Data Siswa <span class="badge-mini" id="a-siswa-jml"></span></span>
         <span style="display:flex;gap:6px">
           <button class="btn-ghost" onclick="openModalUpload()">${ico('upload',13)} Upload</button>
           <button class="btn btn-sage" onclick="openModalSiswa()">${ico('plus',14)} Tambah</button>
         </span>
       </div>
+      <div class="chipbar">${pilihan.map(r =>
+        `<button class="btn-tab ${r === filter ? 'active' : ''}" onclick="aSiswaFilter('${escArg(r)}')">${r ? esc(r) : 'Semua'}</button>`).join('')}</div>
       <div class="filter-row">
-        <select class="input" onchange="aSiswaFilter(this.value)">
-          <option value="">Semua rombel</option>
-          ${rombelListSiswa().map(r => `<option value="${esc(r)}" ${r === filter ? 'selected' : ''}>${esc(r)}</option>`).join('')}
-        </select>
+        <input class="input" type="search" placeholder="Cari nama / NISN" value="${esc(el.dataset.cari || '')}" oninput="aSiswaCari(this.value)"/>
         <select class="input" onchange="aSiswaFilterStatus(this.value)">
           <option value="aktif" ${status === 'aktif' ? 'selected' : ''}>Aktif saja</option>
           <option value="semua" ${status === 'semua' ? 'selected' : ''}>Semua status</option>
@@ -1835,47 +1838,36 @@ function renderASiswa() {
         </select>
       </div>
       <div class="filter-row">
+        <button class="btn-ghost" onclick="exportDataSiswa()">${ico('download',13)} Ekspor Excel</button>
         <button class="btn-ghost" onclick="openModalNaik()">${ico('repeat',13)} Kenaikan Kelas</button>
         ${filter ? `<button class="btn-ghost" onclick="kelolaRombel('${escArg(filter)}')">${ico('users',13)} Kelola ${esc(filter)}</button>
         <button class="btn-ghost" style="color:var(--rose2)" onclick="hapusSiswaRombel('${escArg(filter)}')">${ico('trash',13)} Hapus rombel ini</button>` : ''}
       </div>
       ${status === 'aktif' && nonAktif ? `<div class="hint" style="margin-bottom:8px">${nonAktif} siswa yang sudah pindah/berhenti/lulus disembunyikan — pilih <b>Semua status</b> untuk melihatnya.</div>` : ''}
-      ${list.length ? list.map(s => {
-        const aktif = siswaAktif(s);
-        return `
-        <div class="item"${aktif ? '' : ' style="opacity:.72"'}>
-          <div class="avatar" style="font-size:12px">${esc(s.rombel)}</div>
-          <div class="grow">
-            <div class="t1">${esc(s.nama)}</div>
-            <div class="t2">${aktif ? '' : badgeStatus(s) + ' '}NISN ${esc(s.nisn || '-')}${!aktif && ketStatus(s) ? ' · ' + esc(ketStatus(s)) : ''}</div>
-          </div>
-          <button class="btn-icon" title="Pindah rombel / mutasi keluar" onclick="openModalMutasi('${s.id}')">${ico('repeat',16)}</button>
-          <button class="btn-icon" title="Edit data" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
-          <button class="btn-icon" title="Hapus permanen" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
-        </div>`; }).join('') : `<div class="empty">Tidak ada siswa pada filter ini.<br>Gunakan tombol Tambah atau Upload untuk mengisi data.</div>`}
-    </div>
-    <div class="card">
-      <div class="section-title" style="justify-content:space-between">
-        <span>${ico('clipboard',15)} Rekap Data Siswa${filter ? ` — ${esc(filter)}` : ''}</span>
-        <button class="btn-ghost" onclick="exportDataSiswa()">${ico('download',13)} Ekspor Excel</button>
-      </div>
-      <div class="hint" style="margin-bottom:8px">Mengikuti filter rombel &amp; status di atas. Ekspor mengunduh data yang sedang ditampilkan.</div>
-      ${list.length ? `
-      <div class="table-wrap"><table class="tbl">
-        <tr><th>No</th><th>Nama</th><th>Rombel</th><th>NISN</th><th>Status</th><th>Keterangan</th></tr>
-        ${list.map((s, i) => {
-          const st = SISWA_STATUS_MAP[statusSiswa(s)];
-          return `
-        <tr>
-          <td class="num">${i + 1}</td>
-          <td style="font-weight:800">${esc(s.nama)}</td>
-          <td class="num">${esc(s.rombel)}</td>
-          <td>${esc(s.nisn || '-')}</td>
-          <td style="color:${st.color};font-weight:800">${esc(st.label)}</td>
-          <td>${esc(ketStatus(s)) || '<span style="color:var(--muted)">–</span>'}</td>
-        </tr>`; }).join('')}
-      </table></div>` : `<div class="empty">Belum ada data siswa.</div>`}
+      <div id="a-siswa-list"></div>
     </div>`;
+  renderASiswaList();
+}
+
+// Hanya daftar yang digambar ulang saat mengetik pencarian, agar kotak cari
+// tidak kehilangan fokus.
+function renderASiswaList() {
+  const list = aSiswaList();
+  document.getElementById('a-siswa-jml').textContent =
+    list.length + (list.length !== siswaList.length ? ' / ' + siswaList.length : '');
+  document.getElementById('a-siswa-list').innerHTML = list.length ? list.map(s => {
+    const aktif = siswaAktif(s);
+    return `
+    <div class="item"${aktif ? '' : ' style="opacity:.72"'}>
+      <div class="avatar" style="font-size:12px">${esc(s.rombel)}</div>
+      <div class="grow">
+        <div class="t1">${esc(s.nama)}</div>
+        <div class="t2">${aktif ? '' : badgeStatus(s) + ' '}NISN ${esc(s.nisn || '-')}${!aktif && ketStatus(s) ? ' · ' + esc(ketStatus(s)) : ''}</div>
+      </div>
+      <button class="btn-icon" title="Pindah rombel / mutasi keluar" onclick="openModalMutasi('${s.id}')">${ico('repeat',16)}</button>
+      <button class="btn-icon" title="Edit data" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
+      <button class="btn-icon" title="Hapus permanen" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
+    </div>`; }).join('') : `<div class="empty">Tidak ada siswa pada filter ini.<br>Gunakan tombol Tambah atau Upload untuk mengisi data.</div>`;
 }
 
 async function exportDataSiswa() {
@@ -1901,8 +1893,13 @@ async function exportDataSiswa() {
   hideLoading();
 }
 function aSiswaFilter(v) {
-  document.getElementById('page-a-siswa').dataset.rombel = v;
+  const el = document.getElementById('page-a-siswa');
+  el.dataset.rombel = v; el.dataset.cari = '';
   renderASiswa();
+}
+function aSiswaCari(v) {
+  document.getElementById('page-a-siswa').dataset.cari = v;
+  renderASiswaList();
 }
 function aSiswaFilterStatus(v) {
   document.getElementById('page-a-siswa').dataset.status = v;
@@ -2065,7 +2062,7 @@ function hapusSiswaRombel(rombel) {
     try {
       for (const s of anggota) await deleteDoc(doc(fs, 'jm_siswa', s.id));
       await loadSiswa();
-      document.getElementById('page-a-siswa').dataset.rombel = '';
+      delete document.getElementById('page-a-siswa').dataset.rombel;
       showToast(`${n} siswa rombel ${rombel} dihapus.`);
       renderASiswa();
     } catch (e) { showToast('Gagal menghapus.', false); }
@@ -3572,7 +3569,7 @@ Object.assign(window, {
   exportSemuaRiwayat, openModalEksporSemua, esToggleGuru, esPilihSemua, unduhEksporSemua, simpanProfilGuru,
   openModalGuru, toggleMgMapel, simpanGuru, resetPwGuru, hapusGuru,
   exportDataGuru, exportDataSiswa,
-  aSiswaFilter, aSiswaFilterStatus, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
+  aSiswaFilter, aSiswaFilterStatus, aSiswaCari, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
   openModalMutasi, setMutasiStatus, simpanMutasi,
   openModalNaik, nkSetTarget, nkToggleDetail, nkToggleSiswa, nkPilihSemua, prosesKenaikan,
   openModalUpload, downloadTemplateSiswa, prosesUploadSiswa,
