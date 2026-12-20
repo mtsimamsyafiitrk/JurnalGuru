@@ -179,3 +179,23 @@ export function deskripsiCapaian(items, kktpMin = 70) {
   if (urut.length === 1 || top.nama === bawah.nama) return awal + '.';
   return `${awal}, dan perlu penguatan pada ${bawah.nama}.`;
 }
+
+// ── AKREDITASI ──
+// Rentang tanggal satu semester dari "2026/2027" + "Ganjil"/"Genap":
+// Ganjil = Juli–Desember tahun pertama, Genap = Januari–Juni tahun kedua.
+export function rentangSemester(tp, semester) {
+  const [a, b] = String(tp || '').split('/').map(Number);
+  if (!a) return null;
+  return semester === 'Genap'
+    ? { mulai: `${b || a + 1}-01-01`, akhir: `${b || a + 1}-06-30` }
+    : { mulai: `${a}-07-01`, akhir: `${a}-12-31` };
+}
+
+// Jurnal dianggap terlambat diisi bila dibuat lebih dari `batasHari` hari
+// setelah tanggal mengajarnya. Jurnal lama tanpa createdAt tidak dinilai.
+export function hariTerlambat(j, batasHari = 3) {
+  if (!j?.createdAt || !j?.tanggal) return 0;
+  const [y, m, d] = j.tanggal.split('-').map(Number);
+  const hari = Math.floor((j.createdAt - new Date(y, m - 1, d + 1).getTime()) / 86400000) + 1;
+  return hari > batasHari ? hari : 0;
+}

@@ -61,14 +61,26 @@ service cloud.firestore {
       allow write: if admin();
     }
 
+    // Verifikasi bulanan oleh kepala/admin: {guruId}_{YYYY-MM}. Selama ada,
+    // jurnal guru pada bulan itu terkunci (bukti akreditasi tidak berubah).
+    match /jm_verif/{id} {
+      allow read: if masuk();
+      allow write: if admin();
+    }
+    function terkunci(j) {
+      return exists(/databases/$(db)/documents/jm_verif/$(j.guruId + '_' + j.tanggal[0:7]));
+    }
+
     // Jurnal & nilai: semua yang login boleh membaca (rekap), tetapi guru
     // hanya menulis/menghapus dokumen miliknya sendiri.
     match /jm_jurnal/{id} {
       allow read: if masuk();
-      allow create: if admin() || (masuk() && request.resource.data.guruId == guruId());
+      allow create: if admin() || (masuk() && request.resource.data.guruId == guruId()
+                                           && !terkunci(request.resource.data));
       allow update: if admin() || (masuk() && resource.data.guruId == guruId()
-                                           && request.resource.data.guruId == guruId());
-      allow delete: if admin() || (masuk() && resource.data.guruId == guruId());
+                                           && request.resource.data.guruId == guruId()
+                                           && !terkunci(resource.data) && !terkunci(request.resource.data));
+      allow delete: if admin() || (masuk() && resource.data.guruId == guruId() && !terkunci(resource.data));
     }
     match /jm_nilai/{id} {
       allow read: if masuk();

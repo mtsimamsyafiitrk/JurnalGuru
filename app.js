@@ -51,12 +51,13 @@ import {
   hashPw, uid, dk, esc, escArg, fmtTanggal, cmpRombel, cmpNama, hitungRekap,
   num, rata, bulat, kktpDari, urutkanSiswa, deskripsiCapaian,
   tingkatOf, labelKelas, kelasDariRombel, rombelDoc, docPunyaRombel,
-  statusSiswa, siswaAktif, rombelNaik
+  statusSiswa, siswaAktif, rombelNaik, rentangSemester, hariTerlambat
 } from "./js/utils.js";
 import { showLoading, hideLoading, showToast, showScreen, openModal, closeModal, togglePw } from "./js/ui-helpers.js";
 import { ico, initIcons } from "./js/icons.js";
 import { buildJurnalBulananPDF, buildJurnalPDF, namaFilePDF, namaBulan, pdfDownload } from "./js/pdf-jurnal.js";
 import { buildFormulirPDF, namaFileFormulir } from "./js/pdf-form.js";
+import { buildNilaiPDF, namaFileNilai } from "./js/pdf-nilai.js";
 
 // ── STATE ──
 let loginRole = 'guru';
@@ -67,6 +68,7 @@ let siswaList = [];
 let absenState = {};           // {siswaId: 'H'|'S'|'I'|'A'} untuk form jurnal
 let kbcState = new Set();      // nilai KBC terpilih di form jurnal
 let editJurnalId = null;
+let editJurnalTgl = '';         // tanggal asli jurnal yang sedang diedit (cek kunci bulan)
 let editGuruId = null;
 let editSiswaId = null;
 let mgMapelState = new Set();  // mapel terpilih di modal guru
@@ -122,6 +124,20 @@ async function jurnalByRange(start, end) {
   const snap = await getDocs(query(collection(fs, 'jm_jurnal'),
     where('tanggal', '>=', start), where('tanggal', '<=', end)));
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+// Verifikasi bulanan: jm_verif/{guruId}_{YYYY-MM}. Selama ada, jurnal guru
+// pada bulan itu terkunci (dijaga firestore.rules) — bukti akreditasi tetap utuh.
+async function getVerif(guruId, ym) {
+  const d = await getDoc(doc(fs, 'jm_verif', `${guruId}_${ym}`));
+  return d.exists() ? d.data() : null;
+}
+function semesterBerjalan() {
+  return rentangSemester(sekolah.tahunPelajaran, sekolah.semester) || { mulai: '0000-01-01', akhir: '9999-12-31' };
+}
+function labelSemester() { return `Semester ${sekolah.semester} ${sekolah.tahunPelajaran}`; }
+function teksTerlambat(j) {
+  const h = hariTerlambat(j);
+  return h ? `diisi terlambat ${h} hari` : '';
 }
 
 // Daftar rombel resmi — HANYA dari pengaturan (satu-satunya sumber kebenaran,
@@ -489,7 +505,8 @@ function jurnalItemHTML(j, showGuru) {
     <div class="avatar">${esc(ringkasKelas(j))}</div>
     <div class="grow">
       <div class="t1">${esc(j.mapel)} — ${esc(j.materi)}</div>
-      <div class="t2">${esc(label)} · ${showGuru ? esc(j.guruNama) + ' · ' : ''}${esc(fmtTanggal(j.tanggal))}${j.jamKe ? ' · Jam ke-' + esc(j.jamKe) : ''}${kbcBadge}</div>
+      <div class="t2">${esc(label)} · ${showGuru ? esc(j.guruNama) + ' · ' : ''}${esc(fmtTanggal(j.tanggal))}${j.jamKe ? ' · Jam ke-' + esc(j.jamKe) : ''}${kbcBadge}${
+        teksTerlambat(j) ? ` · <span style="color:#a86870;font-weight:800">${esc(teksTerlambat(j))}</span>` : ''}</div>
       <div class="t2">
         <span style="color:#5a9b86">H:${r.H ?? 0}</span> · <span style="color:#a8874d">S:${r.S ?? 0}</span> ·
         <span style="color:#5a8aaa">I:${r.I ?? 0}</span> · <span style="color:#a86870">A:${r.A ?? 0}</span>
@@ -597,6 +614,14 @@ async function simpanJurnal() {
   const materi = document.getElementById('j-materi').value.trim();
   if (!tanggal || !kelas || !mapel || !materi) { showToast('Tanggal, kelas, mapel, dan materi wajib diisi.', false); return; }
   if (!Object.keys(absenState).length) { showToast('Tidak ada siswa pada kelas ini — absensi kosong.', false); return; }
+  try {
+    for (const ym of new Set([tanggal.slice(0, 7), editJurnalTgl.slice(0, 7)].filter(Boolean))) {
+      if (await getVerif(currentUser.id, ym)) {
+        showToast(`Jurnal ${namaBulan(ym)} sudah diverifikasi dan terkunci. Hubungi admin bila perlu koreksi.`, false);
+        return;
+      }
+    }
+  } catch (e) { console.error(e); showToast('Gagal memeriksa status verifikasi. Periksa koneksi.', false); return; }
   const now = Date.now();
   const data = {
     guruId: currentUser.id,
@@ -611,6 +636,7 @@ async function simpanJurnal() {
     kegiatan: document.getElementById('j-kegiatan').value.trim(),
     metode: document.getElementById('j-metode').value,
     asesmen: document.getElementById('j-asesmen').value,
+    tindakLanjut: document.getElementById('j-tindak').value.trim(),
     kbc: [...kbcState],
     kbcCatatan: document.getElementById('j-kbc-catatan').value.trim(),
     refleksi: document.getElementById('j-refleksi').value.trim(),
@@ -638,14 +664,14 @@ async function simpanJurnal() {
 }
 
 function resetJurnalForm() {
-  editJurnalId = null;
+  editJurnalId = null; editJurnalTgl = '';
   document.getElementById('g-jurnal-form-title').innerHTML = ico('pen') + ' Isi Jurnal Mengajar';
   document.getElementById('j-batal').style.display = 'none';
   document.getElementById('j-tanggal').value = dk();
   document.getElementById('j-jamke').value = '';
   isiOpsiKelasJurnal();
   document.getElementById('j-mapel').value = '';
-  for (const id of ['j-materi', 'j-tujuan', 'j-kegiatan', 'j-kbc-catatan', 'j-refleksi'])
+  for (const id of ['j-materi', 'j-tujuan', 'j-kegiatan', 'j-tindak', 'j-kbc-catatan', 'j-refleksi'])
     document.getElementById(id).value = '';
   document.getElementById('j-metode').selectedIndex = 0;
   document.getElementById('j-asesmen').selectedIndex = 0;
@@ -659,7 +685,10 @@ async function editJurnal(id) {
     const d = await getDoc(doc(fs, 'jm_jurnal', id));
     if (!d.exists()) { hideLoading(); showToast('Jurnal tidak ditemukan.', false); return; }
     const j = d.data();
-    editJurnalId = id;
+    if (await getVerif(j.guruId, (j.tanggal || '').slice(0, 7))) {
+      hideLoading(); showToast('Jurnal bulan ini sudah diverifikasi dan terkunci.', false); return;
+    }
+    editJurnalId = id; editJurnalTgl = j.tanggal || '';
     document.getElementById('g-jurnal-form-title').innerHTML = ico('pencil') + ' Edit Jurnal Mengajar';
     document.getElementById('j-batal').style.display = 'block';
     document.getElementById('j-tanggal').value = j.tanggal;
@@ -672,6 +701,7 @@ async function editJurnal(id) {
     document.getElementById('j-kegiatan').value = j.kegiatan || '';
     document.getElementById('j-metode').value = j.metode || METODE_LIST[0];
     document.getElementById('j-asesmen').value = j.asesmen || ASESMEN_LIST[0];
+    document.getElementById('j-tindak').value = j.tindakLanjut || '';
     document.getElementById('j-kbc-catatan').value = j.kbcCatatan || '';
     document.getElementById('j-refleksi').value = j.refleksi || '';
     kbcState = new Set(j.kbc || []); renderKbcChips();
@@ -693,6 +723,7 @@ async function renderGRiwayat() {
         <span>${ico('book',15)} Riwayat Jurnal</span>
         <span style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn-ghost" onclick="exportPdfRiwayat()">${ico('download',13)} PDF sebulan</button>
+          <button class="btn-ghost" onclick="exportSemuaRiwayat('pdf','semester')">${ico('download',13)} PDF semester</button>
           <button class="btn-ghost" onclick="exportSemuaRiwayat('pdf')">${ico('download',13)} PDF semua</button>
           <button class="btn-ghost" onclick="exportSemuaRiwayat('xlsx')">${ico('download',13)} Excel semua</button>
         </span>
@@ -700,11 +731,14 @@ async function renderGRiwayat() {
       <div class="filter-row">
         <input id="riw-bulan" class="input" type="month" value="${bulan}" onchange="gRiwayatBulan(this.value)"/>
       </div>
-      <div class="hint" style="margin-bottom:8px"><b>PDF sebulan</b> menghasilkan laporan jurnal bulan terpilih; <b>PDF/Excel semua</b> memuat seluruh jurnal yang pernah Anda catat. PDF lengkap dengan kop madrasah dan kolom tanda tangan, siap dicetak.</div>
+      <div class="hint" style="margin-bottom:8px"><b>PDF sebulan</b> menghasilkan laporan jurnal bulan terpilih; <b>PDF semester</b> memuat ${esc(labelSemester())} (untuk berkas akreditasi); <b>PDF/Excel semua</b> memuat seluruh jurnal yang pernah Anda catat. PDF lengkap dengan kop madrasah dan kolom tanda tangan, siap dicetak.</div>
+      <div id="riw-verif"></div>
       <div id="riw-list"><div class="empty">Memuat...</div></div>
     </div>`;
   try {
-    const all = await jurnalByGuru(currentUser.id);
+    const [all, verif] = await Promise.all([jurnalByGuru(currentUser.id), getVerif(currentUser.id, bulan)]);
+    if (verif) document.getElementById('riw-verif').innerHTML =
+      `<div class="hint" style="margin-bottom:8px;color:#5a9b86;font-weight:800">${ico('check', 13)} Jurnal ${esc(namaBulan(bulan))} sudah diverifikasi (${esc(fmtTanggal(dk(new Date(verif.at))))}) dan terkunci.</div>`;
     const list = all.filter(j => (j.tanggal || '').startsWith(bulan))
       .sort((a, b) => b.tanggal.localeCompare(a.tanggal) || (b.createdAt || 0) - (a.createdAt || 0));
     document.getElementById('riw-list').innerHTML = list.length
@@ -746,8 +780,10 @@ async function lihatJurnal(id) {
     const r = j.rekap || hitungRekap(j.absen);
     const rekapTeks = (x) => `H:${x?.H ?? 0} S:${x?.S ?? 0} I:${x?.I ?? 0} A:${x?.A ?? 0}`;
     const row = (l, v) => v ? `<div style="margin-bottom:8px"><div style="font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase">${l}</div><div style="font-size:13.5px;font-weight:600;line-height:1.5">${esc(v)}</div></div>` : '';
-    const canEdit = currentUser.role === 'guru' && j.guruId === currentUser.id;
+    const verif = await getVerif(j.guruId, (j.tanggal || '').slice(0, 7));
+    const canEdit = currentUser.role === 'guru' && j.guruId === currentUser.id && !verif;
     const canDel = canEdit || currentUser.role === 'admin';
+    const diisi = j.createdAt ? fmtTanggal(dk(new Date(j.createdAt))) + (teksTerlambat(j) ? ` (${teksTerlambat(j)})` : '') : '';
     document.getElementById('mj-body').innerHTML = `
       ${row('Guru', j.guruNama)}
       ${row('Tanggal', fmtTanggal(j.tanggal) + (j.jamKe ? ' · Jam ke-' + j.jamKe : ''))}
@@ -756,9 +792,12 @@ async function lihatJurnal(id) {
       ${row('Tujuan Pembelajaran', j.tujuan)}
       ${row('Kegiatan', j.kegiatan)}
       ${row('Metode / Asesmen', [j.metode, j.asesmen].filter(Boolean).join(' · '))}
+      ${row('Tindak Lanjut Asesmen', j.tindakLanjut)}
       <div style="margin-bottom:8px"><div style="font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase">Nilai Cinta (KBC)</div>${kbcHTML}</div>
       ${row('Wujud Penerapan KBC', j.kbcCatatan)}
       ${row('Refleksi / Catatan', j.refleksi)}
+      ${row('Diisi pada', diisi)}
+      ${verif ? `<div class="hint" style="margin-bottom:8px;color:#5a9b86;font-weight:800">${ico('check', 13)} Terverifikasi ${esc(fmtTanggal(dk(new Date(verif.at))))} — jurnal bulan ini terkunci.</div>` : ''}
       <div style="margin:10px 0 6px;font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase">
         Absensi — ${rekapTeks(r)} (${Object.keys(j.absen || {}).length} siswa)</div>
       ${rombel.length > 1 ? `<div class="hint" style="margin-bottom:6px">Diisi sekali untuk ${esc(rombel.join(' + '))}, rekapnya tetap terpisah:
@@ -1001,7 +1040,10 @@ function blokLeger(kelas, mapel) {
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('chart', 15)} Leger &amp; Deskripsi</span>
-        <button class="btn-ghost" onclick="exportNilai()">${ico('download', 13)} Ekspor Excel</button>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn-ghost" onclick="exportNilai()">${ico('download', 13)} Ekspor Excel</button>
+          <button class="btn-ghost" onclick="exportPdfNilai()">${ico('printer', 13)} PDF bertanda tangan</button>
+        </span>
       </div>
       <div class="hint" style="margin-bottom:8px">
         NA = ${b.formatif}% Formatif + ${b.sumatif}% Sumatif LM + ${b.sas}% SAS ·
@@ -1330,6 +1372,32 @@ async function exportNilai() {
     showToast('Nilai diekspor.');
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
+}
+
+// PDF daftar nilai bertanda tangan — bukti asesmen untuk akreditasi.
+// Kolomnya sama persis dengan ekspor RDM (barisRDM), satu bagian per rombel.
+async function pdfNilai(guru, mapel, rombelList, sumber) {
+  const bagian = rombelList.map(rombel => ({ rombel, rows: barisRDM(rombel, mapel, sumber) })).filter(b => b.rows.length);
+  if (!bagian.length || !kolomNilai({ rombel: rombelList }, mapel, sumber).length) {
+    showToast('Belum ada penilaian untuk dicetak.', false); return;
+  }
+  showLoading('Menyiapkan PDF...');
+  try {
+    const pdf = await buildNilaiPDF({ sekolah, guru, mapel, kktp: kktpUntuk(mapel), bagian });
+    pdfDownload(pdf, namaFileNilai(mapel, rombelList.join('-'), sekolah.semester));
+    showToast('PDF daftar nilai dibuat.');
+  } catch (e) { console.error(e); showToast('Gagal membuat PDF. Periksa koneksi internet.', false); }
+  hideLoading();
+}
+function exportPdfNilai() {
+  const { kelas, mapel } = nilaiCtx();
+  if (!kelas || !mapel) { showToast('Pilih kelas dan mapel terlebih dahulu.', false); return; }
+  return pdfNilai(currentUser, mapel, kelas.rombel, nilaiList);
+}
+function exportPdfDetailNilai(kunci) {
+  const [guruId, mapel, rombel] = kunci.split('|');
+  const guru = guruList.find(g => g.id === guruId) || { nama: namaGuru(guruId) };
+  return pdfNilai(guru, mapel, [rombel], nilaiAktif().filter(n => n.guruId === guruId));
 }
 
 function renderGRekap() { renderRekapPage('page-g-rekap', true); }
@@ -2188,7 +2256,20 @@ async function renderAJurnal() {
       </div>
       <div class="hint" style="margin-bottom:8px">Ekspor mengikuti <b>bulan dari tanggal</b> di atas. <b>Excel sebulan</b> memuat jurnal semua guru; <b>PDF per guru</b> mencetak laporan bulanan guru yang dipilih (kop madrasah + kolom tanda tangan). <b>Ekspor seluruh data</b> memuat semua jurnal yang pernah tercatat untuk guru-guru yang dipilih.</div>
       <div id="aj-list"><div class="empty">Memuat...</div></div>
+    </div>
+    <div class="card" id="aj-verif"><div class="empty">Memuat verifikasi...</div></div>
+    <div class="card">
+      <div class="section-title" style="justify-content:space-between">
+        <span>${ico('chart',15)} Keterlaksanaan ${esc(labelSemester())}</span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn-ghost" onclick="renderKeterlaksanaan()">${ico('eye',13)} Tampilkan</button>
+          <button class="btn-ghost" onclick="exportKeterlaksanaan()">${ico('download',13)} Excel</button>
+        </span>
+      </div>
+      <div class="hint">Jumlah pertemuan yang tercatat per guru × mapel × rombel selama semester berjalan — bahan bukti keterlaksanaan pembelajaran saat akreditasi.</div>
+      <div id="aj-ktl"></div>
     </div>`;
+  renderVerifBulan(tgl.slice(0, 7));
   try {
     let list = await jurnalByTanggal(tgl);
     if (guruF) list = list.filter(j => j.guruId === guruF);
@@ -2201,6 +2282,137 @@ async function renderAJurnal() {
     document.getElementById('aj-list').innerHTML = `<div class="empty">Gagal memuat data.</div>`;
   }
 }
+// ── Verifikasi bulanan (kepala madrasah / admin) ──
+async function renderVerifBulan(ym) {
+  const box = document.getElementById('aj-verif');
+  try {
+    const [list, vsnap] = await Promise.all([
+      jurnalByRange(ym + '-01', ym + '-31'),
+      getDocs(query(collection(fs, 'jm_verif'), where('ym', '==', ym))),
+    ]);
+    const verif = Object.fromEntries(vsnap.docs.map(d => [d.data().guruId, d.data()]));
+    const rows = guruList.map(g => {
+      const milik = list.filter(j => j.guruId === g.id);
+      return { g, n: milik.length, telat: milik.filter(j => hariTerlambat(j)).length, v: verif[g.id] };
+    });
+    const belum = rows.filter(r => r.n && !r.v).length;
+    box.innerHTML = `
+      <div class="section-title" style="justify-content:space-between">
+        <span>${ico('check-square',15)} Verifikasi Jurnal ${esc(namaBulan(ym))}</span>
+        ${belum ? `<button class="btn-ghost" onclick="verifikasiSemua('${ym}')">${ico('check',13)} Verifikasi semua (${belum})</button>` : ''}
+      </div>
+      <div class="hint" style="margin-bottom:8px">Jurnal yang sudah diverifikasi <b>terkunci</b>: guru tidak bisa lagi mengubah, menambah, atau menghapus jurnal pada bulan itu. Buka kunci bila perlu koreksi. Kolom <b>Terlambat</b> = jurnal yang diisi lebih dari 3 hari setelah tanggal mengajar.</div>
+      ${guruList.length ? `<div class="table-wrap"><table class="tbl">
+        <tr><th>Guru</th><th class="num">Pertemuan</th><th class="num">Terlambat</th><th>Status</th><th></th></tr>
+        ${rows.map(r => `<tr>
+          <td>${esc(r.g.nama)}</td>
+          <td class="num">${r.n}</td>
+          <td class="num" style="color:${r.telat ? '#a86870' : ''};font-weight:${r.telat ? 800 : 400}">${r.telat || '–'}</td>
+          <td>${r.v ? `<span style="color:#5a9b86;font-weight:800">Terverifikasi ${esc(dk(new Date(r.v.at)))}</span>` : r.n ? 'Belum' : '<span class="hint">Tidak ada jurnal</span>'}</td>
+          <td>${r.v
+            ? `<button class="btn-ghost" onclick="bukaKunciVerif('${r.g.id}','${ym}')">Buka kunci</button>`
+            : r.n ? `<button class="btn-ghost" onclick="verifikasiBulan('${r.g.id}','${ym}')">${ico('check',13)} Verifikasi</button>` : ''}</td>
+        </tr>`).join('')}
+      </table></div>` : '<div class="empty">Belum ada data guru.</div>'}`;
+  } catch (e) {
+    console.error(e);
+    box.innerHTML = `<div class="empty">Gagal memuat status verifikasi.</div>`;
+  }
+}
+
+async function tulisVerif(guruIds, ym) {
+  const at = Date.now();
+  for (const guruId of guruIds) await setDoc(doc(fs, 'jm_verif', `${guruId}_${ym}`), { guruId, ym, at });
+}
+
+function verifikasiBulan(guruId, ym) {
+  const g = guruList.find(x => x.id === guruId);
+  confirmAction('Verifikasi Jurnal', `Tandai jurnal <b>${esc(g?.nama || '')}</b> bulan <b>${esc(namaBulan(ym))}</b> sudah diperiksa? Setelah itu jurnal bulan tersebut terkunci.`, async () => {
+    showLoading('Menyimpan verifikasi...');
+    try { await tulisVerif([guruId], ym); showToast('Jurnal terverifikasi & terkunci.'); renderVerifBulan(ym); }
+    catch (e) { console.error(e); showToast('Gagal menyimpan verifikasi.', false); }
+    hideLoading();
+  });
+}
+
+function verifikasiSemua(ym) {
+  confirmAction('Verifikasi Semua', `Verifikasi & kunci jurnal <b>${esc(namaBulan(ym))}</b> untuk semua guru yang sudah mengisi?`, async () => {
+    showLoading('Menyimpan verifikasi...');
+    try {
+      const list = await jurnalByRange(ym + '-01', ym + '-31');
+      const vsnap = await getDocs(query(collection(fs, 'jm_verif'), where('ym', '==', ym)));
+      const sudah = new Set(vsnap.docs.map(d => d.data().guruId));
+      const ids = [...new Set(list.map(j => j.guruId))].filter(id => !sudah.has(id) && guruList.some(g => g.id === id));
+      await tulisVerif(ids, ym);
+      showToast(`${ids.length} guru terverifikasi.`);
+      renderVerifBulan(ym);
+    } catch (e) { console.error(e); showToast('Gagal menyimpan verifikasi.', false); }
+    hideLoading();
+  });
+}
+
+function bukaKunciVerif(guruId, ym) {
+  const g = guruList.find(x => x.id === guruId);
+  confirmAction('Buka Kunci', `Buka kunci jurnal <b>${esc(g?.nama || '')}</b> bulan <b>${esc(namaBulan(ym))}</b>? Guru bisa kembali mengubahnya; verifikasi perlu diulang setelah koreksi.`, async () => {
+    showLoading('Membuka kunci...');
+    try { await deleteDoc(doc(fs, 'jm_verif', `${guruId}_${ym}`)); showToast('Kunci dibuka.'); renderVerifBulan(ym); }
+    catch (e) { console.error(e); showToast('Gagal membuka kunci.', false); }
+    hideLoading();
+  });
+}
+
+// ── Keterlaksanaan semester ──
+// Satu baris per guru × mapel × rombel; pertemuan kelas gabungan dihitung
+// pada tiap rombelnya. Guru yang belum punya jurnal tetap tampil (0).
+async function hitungKeterlaksanaan() {
+  const { mulai, akhir } = semesterBerjalan();
+  const list = await jurnalByRange(mulai, akhir);
+  const peta = new Map();
+  for (const j of list) for (const r of (rombelDoc(j).length ? rombelDoc(j) : [j.rombel || '-'])) {
+    const k = `${j.guruId}|${j.mapel}|${r}`;
+    if (!peta.has(k)) peta.set(k, { guruId: j.guruId, guru: j.guruNama || namaGuru(j.guruId), mapel: j.mapel, rombel: r, n: 0, telat: 0, terakhir: '' });
+    const x = peta.get(k);
+    x.n++;
+    if (hariTerlambat(j)) x.telat++;
+    if ((j.tanggal || '') > x.terakhir) x.terakhir = j.tanggal;
+  }
+  const rows = [...peta.values()];
+  for (const g of guruList) if (!rows.some(r => r.guruId === g.id))
+    rows.push({ guruId: g.id, guru: g.nama, mapel: (g.mapel || []).join(', ') || '-', rombel: '-', n: 0, telat: 0, terakhir: '' });
+  return rows.sort((a, b) => a.guru.localeCompare(b.guru, 'id') || String(a.mapel).localeCompare(String(b.mapel), 'id') || cmpRombel(a.rombel, b.rombel));
+}
+
+async function renderKeterlaksanaan() {
+  const box = document.getElementById('aj-ktl');
+  box.innerHTML = `<div class="empty">Memuat...</div>`;
+  try {
+    const rows = await hitungKeterlaksanaan();
+    box.innerHTML = `<div class="table-wrap" style="margin-top:8px"><table class="tbl">
+      <tr><th>Guru</th><th>Mapel</th><th>Rombel</th><th class="num">Pertemuan</th><th class="num">Terlambat</th><th>Terakhir</th></tr>
+      ${rows.map(r => `<tr>
+        <td>${esc(r.guru)}</td><td>${esc(r.mapel)}</td><td>${esc(r.rombel)}</td>
+        <td class="num" style="font-weight:800;color:${r.n ? '' : '#a86870'}">${r.n}</td>
+        <td class="num">${r.telat || '–'}</td>
+        <td>${r.terakhir ? esc(fmtTanggal(r.terakhir)) : '<span class="hint">belum ada jurnal</span>'}</td>
+      </tr>`).join('')}
+    </table></div>`;
+  } catch (e) { console.error(e); box.innerHTML = `<div class="empty">Gagal memuat data.</div>`; }
+}
+
+async function exportKeterlaksanaan() {
+  showLoading('Menyiapkan ekspor...');
+  try {
+    const [XLSX, rows] = await Promise.all([ensureXLSX(), hitungKeterlaksanaan()]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.map((r, i) => ({
+      No: i + 1, Guru: r.guru, Mapel: r.mapel, Rombel: r.rombel,
+      'Jumlah Pertemuan': r.n, 'Diisi Terlambat': r.telat, 'Pertemuan Terakhir': r.terakhir,
+    }))), 'Keterlaksanaan');
+    xlsxDownload(wb, `keterlaksanaan_${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}.xlsx`);
+  } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
+  hideLoading();
+}
+
 function aJurnalTgl(v) { document.getElementById('page-a-jurnal').dataset.tgl = v; renderAJurnal(); }
 function aJurnalGuru(v) { document.getElementById('page-a-jurnal').dataset.guru = v; renderAJurnal(); }
 
@@ -2229,6 +2441,7 @@ function barisExcelJurnal(list) {
     const isi = {
       Mapel: j.mapel, Materi: j.materi, 'Tujuan Pembelajaran': j.tujuan || '',
       Kegiatan: j.kegiatan || '', Metode: j.metode || '', Asesmen: j.asesmen || '',
+      'Tindak Lanjut': j.tindakLanjut || '',
       'Nilai KBC': (j.kbc || []).map(kbcLabel).join(', '), 'Penerapan KBC': j.kbcCatatan || '',
       Refleksi: j.refleksi || '',
     };
@@ -2240,6 +2453,8 @@ function barisExcelJurnal(list) {
         'Kelas Pengisian': rombel.length > 1 ? j.rombel : '',
         ...isi,
         Hadir: k.H ?? 0, Sakit: k.S ?? 0, Izin: k.I ?? 0, Alpa: k.A ?? 0,
+        'Diisi Pada': j.createdAt ? dk(new Date(j.createdAt)) : '',
+        'Terlambat (hari)': hariTerlambat(j) || '',
       };
     });
   }).sort((a, b) => a.Tanggal.localeCompare(b.Tanggal)
@@ -2251,23 +2466,27 @@ function barisExcelJurnal(list) {
 // ═══════════════════ EKSPOR SELURUH DATA JURNAL ═══════════════════
 // Guru: seluruh jurnal miliknya. Admin: seluruh jurnal guru-guru terpilih.
 // PDF memuat satu bagian (kop + tabel + tanda tangan) per guru.
-async function eksporSemuaJurnal(gurus, format) {
+// periode 'semester' = semester berjalan (laporan akreditasi), 'semua' = seluruh data.
+async function eksporSemuaJurnal(gurus, format, periode = 'semua') {
   if (!gurus.length) { showToast('Pilih minimal satu guru.', false); return false; }
   showLoading(format === 'pdf' ? 'Menyiapkan PDF...' : 'Menyiapkan ekspor...');
   try {
-    const bagian = (await Promise.all(gurus.map(async guru => ({ guru, list: await jurnalByGuru(guru.id) }))))
+    const { mulai, akhir } = periode === 'semester' ? semesterBerjalan() : { mulai: '', akhir: '\uffff' };
+    const dalam = j => (j.tanggal || '') >= mulai && (j.tanggal || '') <= akhir;
+    const bagian = (await Promise.all(gurus.map(async guru => ({ guru, list: (await jurnalByGuru(guru.id)).filter(dalam) }))))
       .filter(b => b.list.length);
     const total = bagian.reduce((a, b) => a + b.list.length, 0);
-    if (!total) { hideLoading(); showToast('Belum ada jurnal tercatat.', false); return false; }
+    if (!total) { hideLoading(); showToast('Belum ada jurnal tercatat pada periode ini.', false); return false; }
     const nama = gurus.length === 1 ? gurus[0].nama : `${gurus.length}_guru`;
+    const akhiran = periode === 'semester' ? `${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}` : 'semua';
     if (format === 'pdf') {
-      const pdf = await buildJurnalPDF({ sekolah, periode: 'Seluruh Data', bagian });
-      pdfDownload(pdf, namaFilePDF(nama, 'semua'));
+      const pdf = await buildJurnalPDF({ sekolah, periode: periode === 'semester' ? labelSemester() : 'Seluruh Data', bagian });
+      pdfDownload(pdf, namaFilePDF(nama, akhiran));
     } else {
       const XLSX = await ensureXLSX();
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(barisExcelJurnal(bagian.flatMap(b => b.list))), 'Jurnal');
-      xlsxDownload(wb, namaFilePDF(nama, 'semua').replace(/\.pdf$/, '.xlsx'));
+      xlsxDownload(wb, namaFilePDF(nama, akhiran).replace(/\.pdf$/, '.xlsx'));
     }
     showToast(`${total} jurnal dari ${bagian.length} guru diekspor.`);
     hideLoading();
@@ -2280,7 +2499,7 @@ async function eksporSemuaJurnal(gurus, format) {
   return false;
 }
 
-function exportSemuaRiwayat(format) { return eksporSemuaJurnal([currentUser], format); }
+function exportSemuaRiwayat(format, periode) { return eksporSemuaJurnal([currentUser], format, periode); }
 
 let esGuru = new Set();
 function openModalEksporSemua() {
@@ -2301,7 +2520,8 @@ function esPilihSemua() {
   renderEsGuru();
 }
 async function unduhEksporSemua(format) {
-  if (await eksporSemuaJurnal(guruList.filter(g => esGuru.has(g.id)), format)) closeModal('modal-ekspor-semua');
+  const periode = document.getElementById('es-periode').value;
+  if (await eksporSemuaJurnal(guruList.filter(g => esGuru.has(g.id)), format, periode)) closeModal('modal-ekspor-semua');
 }
 
 // ═══════════════════ EKSPOR PDF: JURNAL BULANAN PER GURU ═══════════════════
@@ -2317,7 +2537,8 @@ async function exportPdfJurnalBulanan(guru, ym, fetchList) {
       showToast(`Tidak ada jurnal pada ${namaBulan(ym)}.`, false);
       return;
     }
-    const pdf = await buildJurnalBulananPDF({ sekolah, guru, ym, list });
+    const verif = await getVerif(guru.id, ym);
+    const pdf = await buildJurnalBulananPDF({ sekolah, guru, ym, list, verif });
     pdfDownload(pdf, namaFilePDF(guru.nama, ym));
     showToast(`PDF ${list.length} pertemuan berhasil dibuat.`);
   } catch (e) {
@@ -2778,7 +2999,10 @@ function renderDetailNilai(kunci) {
     <div class="card card-sage">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('star', 15)} Rincian Nilai</span>
-        <button class="btn-ghost" onclick="tutupDetailNilai()">${ico('chevron', 13)} Kembali</button>
+        <span style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn-ghost" onclick="exportPdfDetailNilai('${escArg(kunci)}')">${ico('printer', 13)} PDF</button>
+          <button class="btn-ghost" onclick="tutupDetailNilai()">${ico('chevron', 13)} Kembali</button>
+        </span>
       </div>
       <div class="hint">
         <b>${esc(namaGuru(guruId))}</b> · ${esc(mapel)} · ${esc(rombel)} ·
@@ -3293,6 +3517,8 @@ Object.assign(window, {
   openModalNaik, nkSetTarget, nkToggleDetail, nkToggleSiswa, nkPilihSemua, prosesKenaikan,
   openModalUpload, downloadTemplateSiswa, prosesUploadSiswa,
   aJurnalTgl, aJurnalGuru, exportJurnalBulan,
+  verifikasiBulan, verifikasiSemua, bukaKunciVerif, renderKeterlaksanaan, exportKeterlaksanaan,
+  exportPdfNilai, exportPdfDetailNilai,
   exportPdfRiwayat, exportPdfJurnalGuru,
   openModalFormulir, mfToggleRombel, unduhFormulirPDF,
   rekapSet, exportRekap,

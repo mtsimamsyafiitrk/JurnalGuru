@@ -91,6 +91,7 @@
           <div class="input-wrap"><label>Metode / Model</label><select id="j-metode" class="input"></select></div>
           <div class="input-wrap"><label>Asesmen</label><select id="j-asesmen" class="input"></select></div>
         </div>
+        <div class="input-wrap"><label>Tindak Lanjut Asesmen</label><textarea id="j-tindak" class="input" rows="2" placeholder="cth: remedial untuk 4 siswa di bawah KKTP, pengayaan soal HOTS (opsional)"></textarea></div>
 
         <div class="input-wrap">
           <label>Integrasi Nilai Cinta (KBC)</label>
@@ -280,7 +281,7 @@
   <div class="modal-box modal-lg">
     <div class="modal-title"><span data-ico="download" data-size="17"></span> Ekspor Seluruh Data Jurnal</div>
     <div class="hint" style="margin-bottom:12px">
-      Memuat <b>semua jurnal yang pernah tercatat</b> untuk guru yang dipilih. PDF berisi satu bagian per guru
+      Memuat jurnal guru yang dipilih pada periode di bawah. PDF berisi satu bagian per guru
       (kop madrasah, tabel jurnal, kolom tanda tangan); Excel berisi seluruhnya dalam satu sheet.
     </div>
     <div class="input-wrap" style="margin-bottom:4px;display:flex;justify-content:space-between;align-items:center">
@@ -288,6 +289,10 @@
       <button class="btn-ghost" onclick="esPilihSemua()">Pilih / hapus semua</button>
     </div>
     <div id="es-guru" class="kbc-wrap" style="margin-bottom:12px"></div>
+    <div class="input-wrap"><label>Periode</label><select id="es-periode" class="input">
+      <option value="semester">Semester berjalan</option>
+      <option value="semua">Seluruh data</option>
+    </select></div>
     <div id="es-info" class="hint"></div>
     <div class="modal-btns">
       <button class="btn btn-gray" onclick="closeModal('modal-ekspor-semua')">Batal</button>

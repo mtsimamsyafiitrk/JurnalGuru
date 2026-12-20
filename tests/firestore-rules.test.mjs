@@ -42,6 +42,16 @@ await t('guru buat nilai atas nama lain ditolak', assertFails(setDoc(doc(B, 'jm_
 await t('guru hapus nilai guru lain ditolak', assertFails(deleteDoc(doc(B, 'jm_nilai/n2'))));
 await t('guru query nilai semester', assertSucceeds(getDocs(query(collection(B, 'jm_nilai'), where('guruId', '==', 'g1'), where('tahunPelajaran', '==', 'x'), where('semester', '==', 'y')))));
 await t('guru buat jurnal sendiri', assertSucceeds(setDoc(doc(B, 'jm_jurnal/j1'), { guruId: 'g1', tanggal: '2026-12-01' })));
+await t('admin verifikasi bulan', assertSucceeds(setDoc(doc(A, 'jm_verif/g1_2026-12'), { guruId: 'g1', ym: '2026-12', at: 1 })));
+await t('guru tak bisa verifikasi', assertFails(setDoc(doc(B, 'jm_verif/g1_2026-11'), { guruId: 'g1', ym: '2026-11', at: 1 })));
+await t('guru tak bisa buka kunci', assertFails(deleteDoc(doc(B, 'jm_verif/g1_2026-12'))));
+await t('jurnal terkunci tak bisa diubah', assertFails(setDoc(doc(B, 'jm_jurnal/j1'), { guruId: 'g1', tanggal: '2026-12-01', materi: 'x' })));
+await t('jurnal terkunci tak bisa dihapus', assertFails(deleteDoc(doc(B, 'jm_jurnal/j1'))));
+await t('jurnal baru di bulan terkunci ditolak', assertFails(setDoc(doc(B, 'jm_jurnal/j2'), { guruId: 'g1', tanggal: '2026-12-09' })));
+await t('jurnal tak bisa dipindah ke bulan terkunci', assertSucceeds(setDoc(doc(B, 'jm_jurnal/j3'), { guruId: 'g1', tanggal: '2027-01-02' }))
+  .then(() => assertFails(setDoc(doc(B, 'jm_jurnal/j3'), { guruId: 'g1', tanggal: '2026-12-02' }))));
+await t('bulan lain tetap bisa', assertSucceeds(setDoc(doc(B, 'jm_jurnal/j3'), { guruId: 'g1', tanggal: '2027-01-03' })));
+await t('admin tetap bisa ubah jurnal terkunci', assertSucceeds(setDoc(doc(A, 'jm_jurnal/j1'), { guruId: 'g1', tanggal: '2026-12-01', materi: 'koreksi' })));
 await t('guru tak bisa ubah config', assertFails(setDoc(doc(B, 'jm_config/sekolah'), { nama: 'Z' })));
 // reset password → sesi lama mati
 await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), 'jm_akun/guru_budi'), { role: 'guru', username: 'budi', guruId: 'g1', pwHash: 'baru' }));

@@ -150,6 +150,31 @@ masih bisa dibaca.
 Rekap ini hanya mencakup tahun pelajaran & semester yang sedang berjalan, sama
 seperti menu Nilai milik guru.
 
+#### Berkas akreditasi — verifikasi, keterlaksanaan, PDF bertanda tangan
+
+Jurnal dan nilai disiapkan agar sah dipakai sebagai bukti saat akreditasi:
+
+- **Verifikasi & kunci bulanan** (menu Jurnal admin) — kepala madrasah/admin
+  memeriksa jurnal tiap guru per bulan lalu menandainya *Terverifikasi*.
+  Jurnal bulan itu langsung **terkunci**: guru tidak bisa mengubah, menambah,
+  atau menghapusnya (dijaga `firestore.rules`, bukan hanya tampilan). Ada
+  tombol *Verifikasi semua*, dan *Buka kunci* bila perlu koreksi. Status
+  verifikasi ikut tercetak di PDF jurnal bulanan.
+- **Penanda terlambat diisi** — jurnal yang dibuat lebih dari 3 hari setelah
+  tanggal mengajar ditandai di riwayat, detail, Excel (`Diisi Pada`,
+  `Terlambat (hari)`), PDF (tanggal pengisian di bawah tanggal mengajar),
+  dan kartu verifikasi. Tercatat apa adanya agar transparan bagi asesor.
+- **Tindak lanjut asesmen** — kolom baru di form jurnal (remedial/pengayaan),
+  ikut tampil di detail, Excel, dan PDF.
+- **Keterlaksanaan semester** — jumlah pertemuan per guru × mapel × rombel
+  selama semester berjalan, jumlah yang terlambat, dan pertemuan terakhir.
+  Guru yang belum punya jurnal tetap tampil (0). Bisa diekspor ke Excel.
+- **PDF jurnal per semester** — guru: tombol *PDF semester* di Riwayat; admin:
+  pilih periode *Semester berjalan* di *Ekspor seluruh data*.
+- **PDF daftar nilai bertanda tangan** — guru (menu Nilai) dan admin (rincian
+  nilai) bisa mencetak buku nilai: kop madrasah, seluruh kolom penilaian, NA,
+  predikat, deskripsi, dan tanda tangan guru & kepala madrasah.
+
 #### Formulir cetak — untuk guru yang tidak bisa online
 
 Tombol **Formulir cetak** di menu Monitor Jurnal menghasilkan satu berkas PDF
@@ -184,7 +209,8 @@ nantinya tinggal disalin ke aplikasi saat guru mendapat koneksi.
 | `jm_config/sekolah` | `{nama, tahunPelajaran, semester, kota, kepala, nipKepala, kktpMin, kktpMapel{mapel: 0..100}, bobot{formatif,sumatif,sas}, urutSiswa, gabungRombel, rombel[], mapel[]}` |
 | `jm_guru/{id}` | `{nama, nip, username, mapel[], …profil}` (tanpa password) |
 | `jm_siswa/{id}` | `{nama, rombel, nisn, status:'aktif'\|'pindah'\|'berhenti'\|'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}` |
-| `jm_jurnal/{id}` | jurnal + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
+| `jm_verif/{guruId}_{YYYY-MM}` | `{guruId, ym, at}` — verifikasi bulanan; selama ada, jurnal guru bulan itu terkunci |
+| `jm_jurnal/{id}` | jurnal (termasuk `tindakLanjut`) + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
 | `jm_nilai/{id}` | satu kolom penilaian: `{guruId, mapel, rombel, rombelGabung[], tahunPelajaran, semester, jenis, nama, urut, nilai{siswaId: 0..100}}` |
 
 ## Keamanan — wajib dipasang
@@ -211,7 +237,9 @@ Urutan pemasangan (sekali saja, saat pembaruan ini pertama kali dipakai):
 Semua guru akan diminta login ulang sekali (sesi lama di `localStorage` tidak
 dipakai lagi).
 
-Aturan diuji dengan Firestore Emulator — lihat `tests/firestore-rules.test.mjs`.
+Aturan diuji dengan Firestore Emulator — lihat `tests/firestore-rules.test.mjs`
+(fungsi murni: `node tests/utils.test.mjs`). Bila `firestore.rules` berubah
+(mis. pembaruan kunci verifikasi), salin ulang ke Firebase Console.
 
 ## Memulai
 
