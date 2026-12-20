@@ -1190,7 +1190,7 @@ function renderNilaiInput() {
       </div>
       <div class="hint">Skala 0–100. Kosongkan bila siswa belum dinilai — nilai kosong tidak ikut dihitung.
         <b>Enter</b> pindah ke siswa berikutnya. Satu kolom dari Excel bisa langsung <b>ditempel</b> di kotak siswa pertama.${
-        gabungan ? ' Diisi sekali untuk ' + esc(kelas.rombel.join(' + ')) + '; leger & ekspor tetap terpisah per rombel.' : ''}</div>
+        gabungan ? ' Pindah rombel lewat tab; semua rombel tersimpan sekaligus.' : ''}</div>
       <div style="margin:10px 0">
         ${barisInputNilai(kelas) || '<div class="empty">Belum ada data siswa untuk kelas ini.</div>'}
       </div>
@@ -1205,12 +1205,18 @@ function renderNilaiInput() {
 // Daftar isian nilai, dikelompokkan per rombel pada kelas gabungan supaya
 // urutannya tetap sama dengan template RDM tiap rombel.
 function barisInputNilai(kelas) {
-  const gabungan = kelas.rombel.length > 1;
-  let no = 0;
-  return kelas.rombel.map(r => {
-    const anggota = urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa);
-    if (!anggota.length) return '';
-    return (gabungan ? `<div class="grup-rombel">${esc(r)} <span class="hint">${anggota.length} siswa</span></div>` : '')
+  const grup = kelas.rombel
+    .map(r => ({ r, anggota: urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa) }))
+    .filter(g => g.anggota.length);
+  // Kelas gabungan: satu tab per rombel agar daftar tidak memanjang.
+  // Rombel lain hanya disembunyikan, isiannya tetap ada & ikut tersimpan.
+  const tab = grup.length > 1;
+  const tabs = tab ? `<div class="tabbar" id="nilai-rombel-tab" style="margin-bottom:8px">${grup.map((g, i) =>
+    `<button class="btn-tab ${i ? '' : 'active'}" data-rombel="${esc(g.r)}" onclick="nilaiInputRombel(this)">${esc(g.r)}
+      <span class="tab-isi">${terisiRombel(g.anggota)}/${g.anggota.length}</span></button>`).join('')}</div>` : '';
+  return tabs + grup.map(({ r, anggota }, gi) => {
+    let no = 0;
+    return `<div class="nilai-grup" data-rombel="${esc(r)}" ${tab && gi ? 'hidden' : ''}>`
       + anggota.map(s => {
         no++;
         return `
@@ -1222,15 +1228,32 @@ function barisInputNilai(kelas) {
             oninput="setNilaiInput('${s.id}',this.value)" onchange="normalNilai('${s.id}',this)"
             onpaste="pasteNilai(event,this)" onkeydown="enterNilai(event,this)"/>
         </div>`;
-      }).join('');
+      }).join('') + '</div>';
   }).join('');
 }
+
+const terisiRombel = anggota => anggota.filter(s => num(nilaiInputState[s.id]) !== null).length;
+
+function nilaiInputRombel(btn) {
+  const r = btn.dataset.rombel;
+  document.querySelectorAll('#nilai-rombel-tab .btn-tab').forEach(b => b.classList.toggle('active', b === btn));
+  document.querySelectorAll('#page-g-nilai .nilai-grup').forEach(g => { g.hidden = g.dataset.rombel !== r; });
+}
+
+// Kotak isian dalam rombel yang sama (tab aktif); tempel & Enter tidak
+// melompat ke rombel lain yang tersembunyi.
+const kotakSerombel = inp => [...inp.closest('.nilai-grup').querySelectorAll('.nilai-inp')];
 
 function setNilaiInput(sid, val) {
   nilaiInputState[sid] = val;
   nilaiDirty = true;
   const badge = document.getElementById('nilai-terisi');
   if (badge) badge.textContent = `${jumlahTerisi()}/${Object.keys(nilaiInputState).length} terisi`;
+  document.querySelectorAll('#nilai-rombel-tab .btn-tab').forEach(b => {
+    const ids = [...document.querySelectorAll(`#page-g-nilai .nilai-grup[data-rombel="${CSS.escape(b.dataset.rombel)}"] .nilai-inp`)]
+      .map(i => i.dataset.sid);
+    b.querySelector('.tab-isi').textContent = `${ids.filter(id => num(nilaiInputState[id]) !== null).length}/${ids.length}`;
+  });
 }
 
 // Tempel satu kolom dari Excel/koreksian: nilai dibagikan ke kotak ini dan
@@ -1240,7 +1263,7 @@ function pasteNilai(e, inp) {
   const baris = teks.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
   if (baris.length < 2) return; // satu angka: biarkan perilaku tempel biasa
   e.preventDefault();
-  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const semua = kotakSerombel(inp);
   const mulai = semua.indexOf(inp);
   const sisa = semua.slice(mulai, mulai + baris.length);
   sisa.forEach((el, i) => {
@@ -1255,7 +1278,7 @@ function pasteNilai(e, inp) {
 function enterNilai(e, inp) {
   if (e.key !== 'Enter') return;
   e.preventDefault();
-  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const semua = kotakSerombel(inp);
   const next = semua[semua.indexOf(inp) + 1];
   if (next) { next.focus(); next.select(); } else inp.blur();
 }
@@ -1773,12 +1796,16 @@ function ketStatus(s) {
 
 function aSiswaCtx() {
   const el = document.getElementById('page-a-siswa');
-  return { el, rombel: el.dataset.rombel || '', status: el.dataset.status || 'aktif' };
+  // Bawaan: rombel pertama, agar daftar tidak memuat seluruh siswa sekaligus.
+  const rombel = el.dataset.rombel ?? (rombelListSiswa()[0] || '');
+  return { el, rombel, status: el.dataset.status || 'aktif', cari: (el.dataset.cari || '').trim().toLowerCase() };
 }
 // Daftar yang sedang ditampilkan — dipakai juga oleh ekspor Excel.
 function aSiswaList() {
-  const { rombel, status } = aSiswaCtx();
-  let list = rombel ? siswaByRombelSemua(rombel) : siswaList;
+  const { rombel, status, cari } = aSiswaCtx();
+  // Pencarian menelusuri semua rombel.
+  let list = cari ? siswaList.filter(s => s.nama.toLowerCase().includes(cari) || String(s.nisn || '').includes(cari))
+    : rombel ? siswaByRombelSemua(rombel) : siswaList;
   if (status === 'aktif') list = list.filter(siswaAktif);
   else if (status === 'nonaktif') list = list.filter(s => !siswaAktif(s));
   else if (status !== 'semua') list = list.filter(s => statusSiswa(s) === status);
@@ -1787,22 +1814,21 @@ function aSiswaList() {
 
 function renderASiswa() {
   const { el, rombel: filter, status } = aSiswaCtx();
-  const list = aSiswaList();
   const nonAktif = siswaNonAktifList().length;
+  const pilihan = [...rombelListSiswa(), ''];
   el.innerHTML = `
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
-        <span>${ico('grad',15)} Data Siswa <span class="badge-mini">${list.length}${list.length !== siswaList.length ? ' / ' + siswaList.length : ''}</span></span>
+        <span>${ico('grad',15)} Data Siswa <span class="badge-mini" id="a-siswa-jml"></span></span>
         <span style="display:flex;gap:6px">
           <button class="btn-ghost" onclick="openModalUpload()">${ico('upload',13)} Upload</button>
           <button class="btn btn-sage" onclick="openModalSiswa()">${ico('plus',14)} Tambah</button>
         </span>
       </div>
+      <div class="chipbar">${pilihan.map(r =>
+        `<button class="btn-tab ${r === filter ? 'active' : ''}" onclick="aSiswaFilter('${escArg(r)}')">${r ? esc(r) : 'Semua'}</button>`).join('')}</div>
       <div class="filter-row">
-        <select class="input" onchange="aSiswaFilter(this.value)">
-          <option value="">Semua rombel</option>
-          ${rombelListSiswa().map(r => `<option value="${esc(r)}" ${r === filter ? 'selected' : ''}>${esc(r)}</option>`).join('')}
-        </select>
+        <input class="input" type="search" placeholder="Cari nama / NISN" value="${esc(el.dataset.cari || '')}" oninput="aSiswaCari(this.value)"/>
         <select class="input" onchange="aSiswaFilterStatus(this.value)">
           <option value="aktif" ${status === 'aktif' ? 'selected' : ''}>Aktif saja</option>
           <option value="semua" ${status === 'semua' ? 'selected' : ''}>Semua status</option>
@@ -1812,47 +1838,36 @@ function renderASiswa() {
         </select>
       </div>
       <div class="filter-row">
+        <button class="btn-ghost" onclick="exportDataSiswa()">${ico('download',13)} Ekspor Excel</button>
         <button class="btn-ghost" onclick="openModalNaik()">${ico('repeat',13)} Kenaikan Kelas</button>
         ${filter ? `<button class="btn-ghost" onclick="kelolaRombel('${escArg(filter)}')">${ico('users',13)} Kelola ${esc(filter)}</button>
         <button class="btn-ghost" style="color:var(--rose2)" onclick="hapusSiswaRombel('${escArg(filter)}')">${ico('trash',13)} Hapus rombel ini</button>` : ''}
       </div>
       ${status === 'aktif' && nonAktif ? `<div class="hint" style="margin-bottom:8px">${nonAktif} siswa yang sudah pindah/berhenti/lulus disembunyikan — pilih <b>Semua status</b> untuk melihatnya.</div>` : ''}
-      ${list.length ? list.map(s => {
-        const aktif = siswaAktif(s);
-        return `
-        <div class="item"${aktif ? '' : ' style="opacity:.72"'}>
-          <div class="avatar" style="font-size:12px">${esc(s.rombel)}</div>
-          <div class="grow">
-            <div class="t1">${esc(s.nama)}</div>
-            <div class="t2">${aktif ? '' : badgeStatus(s) + ' '}NISN ${esc(s.nisn || '-')}${!aktif && ketStatus(s) ? ' · ' + esc(ketStatus(s)) : ''}</div>
-          </div>
-          <button class="btn-icon" title="Pindah rombel / mutasi keluar" onclick="openModalMutasi('${s.id}')">${ico('repeat',16)}</button>
-          <button class="btn-icon" title="Edit data" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
-          <button class="btn-icon" title="Hapus permanen" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
-        </div>`; }).join('') : `<div class="empty">Tidak ada siswa pada filter ini.<br>Gunakan tombol Tambah atau Upload untuk mengisi data.</div>`}
-    </div>
-    <div class="card">
-      <div class="section-title" style="justify-content:space-between">
-        <span>${ico('clipboard',15)} Rekap Data Siswa${filter ? ` — ${esc(filter)}` : ''}</span>
-        <button class="btn-ghost" onclick="exportDataSiswa()">${ico('download',13)} Ekspor Excel</button>
-      </div>
-      <div class="hint" style="margin-bottom:8px">Mengikuti filter rombel &amp; status di atas. Ekspor mengunduh data yang sedang ditampilkan.</div>
-      ${list.length ? `
-      <div class="table-wrap"><table class="tbl">
-        <tr><th>No</th><th>Nama</th><th>Rombel</th><th>NISN</th><th>Status</th><th>Keterangan</th></tr>
-        ${list.map((s, i) => {
-          const st = SISWA_STATUS_MAP[statusSiswa(s)];
-          return `
-        <tr>
-          <td class="num">${i + 1}</td>
-          <td style="font-weight:800">${esc(s.nama)}</td>
-          <td class="num">${esc(s.rombel)}</td>
-          <td>${esc(s.nisn || '-')}</td>
-          <td style="color:${st.color};font-weight:800">${esc(st.label)}</td>
-          <td>${esc(ketStatus(s)) || '<span style="color:var(--muted)">–</span>'}</td>
-        </tr>`; }).join('')}
-      </table></div>` : `<div class="empty">Belum ada data siswa.</div>`}
+      <div id="a-siswa-list"></div>
     </div>`;
+  renderASiswaList();
+}
+
+// Hanya daftar yang digambar ulang saat mengetik pencarian, agar kotak cari
+// tidak kehilangan fokus.
+function renderASiswaList() {
+  const list = aSiswaList();
+  document.getElementById('a-siswa-jml').textContent =
+    list.length + (list.length !== siswaList.length ? ' / ' + siswaList.length : '');
+  document.getElementById('a-siswa-list').innerHTML = list.length ? list.map(s => {
+    const aktif = siswaAktif(s);
+    return `
+    <div class="item"${aktif ? '' : ' style="opacity:.72"'}>
+      <div class="avatar" style="font-size:12px">${esc(s.rombel)}</div>
+      <div class="grow">
+        <div class="t1">${esc(s.nama)}</div>
+        <div class="t2">${aktif ? '' : badgeStatus(s) + ' '}NISN ${esc(s.nisn || '-')}${!aktif && ketStatus(s) ? ' · ' + esc(ketStatus(s)) : ''}</div>
+      </div>
+      <button class="btn-icon" title="Pindah rombel / mutasi keluar" onclick="openModalMutasi('${s.id}')">${ico('repeat',16)}</button>
+      <button class="btn-icon" title="Edit data" onclick="openModalSiswa('${s.id}')">${ico('pencil',16)}</button>
+      <button class="btn-icon" title="Hapus permanen" onclick="hapusSiswa('${s.id}')">${ico('trash',16)}</button>
+    </div>`; }).join('') : `<div class="empty">Tidak ada siswa pada filter ini.<br>Gunakan tombol Tambah atau Upload untuk mengisi data.</div>`;
 }
 
 async function exportDataSiswa() {
@@ -1878,8 +1893,13 @@ async function exportDataSiswa() {
   hideLoading();
 }
 function aSiswaFilter(v) {
-  document.getElementById('page-a-siswa').dataset.rombel = v;
+  const el = document.getElementById('page-a-siswa');
+  el.dataset.rombel = v; el.dataset.cari = '';
   renderASiswa();
+}
+function aSiswaCari(v) {
+  document.getElementById('page-a-siswa').dataset.cari = v;
+  renderASiswaList();
 }
 function aSiswaFilterStatus(v) {
   document.getElementById('page-a-siswa').dataset.status = v;
@@ -2042,7 +2062,7 @@ function hapusSiswaRombel(rombel) {
     try {
       for (const s of anggota) await deleteDoc(doc(fs, 'jm_siswa', s.id));
       await loadSiswa();
-      document.getElementById('page-a-siswa').dataset.rombel = '';
+      delete document.getElementById('page-a-siswa').dataset.rombel;
       showToast(`${n} siswa rombel ${rombel} dihapus.`);
       renderASiswa();
     } catch (e) { showToast('Gagal menghapus.', false); }
@@ -3549,7 +3569,7 @@ Object.assign(window, {
   exportSemuaRiwayat, openModalEksporSemua, esToggleGuru, esPilihSemua, unduhEksporSemua, simpanProfilGuru,
   openModalGuru, toggleMgMapel, simpanGuru, resetPwGuru, hapusGuru,
   exportDataGuru, exportDataSiswa,
-  aSiswaFilter, aSiswaFilterStatus, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
+  aSiswaFilter, aSiswaFilterStatus, aSiswaCari, openModalSiswa, simpanSiswa, hapusSiswa, hapusSiswaRombel,
   openModalMutasi, setMutasiStatus, simpanMutasi,
   openModalNaik, nkSetTarget, nkToggleDetail, nkToggleSiswa, nkPilihSemua, prosesKenaikan,
   openModalUpload, downloadTemplateSiswa, prosesUploadSiswa,
@@ -3561,7 +3581,7 @@ Object.assign(window, {
   rekapSet, exportRekap,
   bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
   pasteNilai, enterNilai,
-  nilaiFilter, nilaiView, nilaiLegerRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
+  nilaiFilter, nilaiView, nilaiLegerRombel, nilaiInputRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
   setAddItem, setDelItem, simpanSekolah, simpanAdmin, setKktpPlaceholder, setGabungRombel,
   kelolaRombel, renameRombel, migrasiSiswa, masukkanSiswa,
