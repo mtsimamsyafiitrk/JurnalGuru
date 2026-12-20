@@ -230,9 +230,14 @@ Urutan pemasangan (sekali saja, saat pembaruan ini pertama kali dipakai):
 3. **Admin login sekali.** Aplikasi otomatis memindahkan semua akun lama
    (hash password di `jm_guru` dan `jm_config/admin`) ke `jm_akun`, lalu
    menghapus hash dari `jm_guru`. Username & password tidak berubah.
-4. **Firebase Console → Firestore Database → Rules**: salin isi
+4. **Firebase Console → Firestore Database → Rules**: hapus seluruh isi lama
+   (yang `allow read, write: if request.time < ...`), salin isi
    [`firestore.rules`](firestore.rules), lalu **Publish**. Sebelum langkah ini,
    basis data masih terbuka seperti sebelumnya.
+
+Koleksi aplikasi lain di project yang sama (mis. Daftar Hadir Guru: `att_*`,
+`users`, `accessGrants`, …) sengaja dibiarkan terbuka seperti sebelumnya
+agar tidak berhenti bekerja — hanya koleksi `jm_*` yang dijaga.
 
 Semua guru akan diminta login ulang sekali (sesi lama di `localStorage` tidak
 dipakai lagi).

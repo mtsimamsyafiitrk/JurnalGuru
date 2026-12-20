@@ -20,6 +20,11 @@ const db = uid => env.authenticatedContext(uid).firestore();
 const anon = env.unauthenticatedContext().firestore();
 let n = 0; const t = async (nama, p) => { await p; console.log('ok', ++n, nama); };
 
+await t('aplikasi lama (att_*) tetap terbuka', assertSucceeds(setDoc(doc(anon, 'att_1772676259364/x'), { a: 1 })));
+await t('aplikasi lama (users) tetap terbuka', assertSucceeds(getDoc(doc(anon, 'users/u1'))));
+await t('subkoleksi aplikasi lama tetap terbuka', assertSucceeds(setDoc(doc(anon, 'accessGrants/a/b/c'), { a: 1 })));
+await t('tamu tak bisa tulis jm_jurnal', assertFails(setDoc(doc(anon, 'jm_jurnal/zz'), { guruId: 'g1' })));
+await t('tamu tak bisa baca jm_akun', assertFails(getDoc(doc(anon, 'jm_akun/admin'))));
 await t('tamu baca sekolah', assertSucceeds(getDoc(doc(anon, 'jm_config/sekolah'))));
 await t('tamu tak baca guru', assertFails(getDocs(collection(anon, 'jm_guru'))));
 const A = db('uA'), B = db('uB'), X = db('uX');

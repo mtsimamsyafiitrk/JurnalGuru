@@ -13,6 +13,14 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
 
+    // Aplikasi lain di project yang sama (Daftar Hadir Guru: accessGrants,
+    // att_*, users, config, ...) tetap terbuka seperti sebelumnya agar tidak
+    // berhenti bekerja. Hanya koleksi berawalan jm_ yang dijaga aturan di bawah.
+    // Catatan: aturan Firestore bersifat OR, jadi pengecualian jm_ di sini wajib.
+    match /{koleksi}/{dok=**} {
+      allow read, write: if !koleksi.matches('jm_.*');
+    }
+
     function akunDoc(key) { return get(/databases/$(db)/documents/jm_akun/$(key)).data; }
     function sesi() { return get(/databases/$(db)/documents/jm_sesi/$(request.auth.uid)).data; }
     function akun() { return akunDoc(sesi().akun); }
