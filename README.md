@@ -28,12 +28,18 @@ cakupan aslinya.
 
 ## Fitur
 
+**Menu ringkas.** Guru: *Beranda · Jurnal · Nilai · Akun* — menu Jurnal berisi
+sub-tab *Isi Jurnal · Riwayat · Rekap Absensi*. Admin: *Beranda · Data · Jurnal ·
+Nilai · Setelan* — *Data* berisi sub-tab *Guru · Siswa*, *Jurnal* berisi
+*Monitor & Verifikasi · Rekap Absensi*, dan *Nilai* berisi rekap nilai serta
+ekspor RDM.
+
 ### 👨‍🏫 Guru
 - **Isi jurnal mengajar** per pertemuan: tanggal, jam ke, kelas (rombel tunggal atau gabungan seperti 7A+7B), mapel, materi/topik, tujuan pembelajaran (TP), kegiatan, metode/model, dan asesmen.
 - **Integrasi Nilai Cinta (KBC)**: pilih nilai cinta yang diintegrasikan (Cinta Allah & Rasul-Nya, Cinta Ilmu, Cinta Diri & Sesama, Cinta Lingkungan, Cinta Tanah Air) beserta wujud penerapannya.
 - **Absensi siswa** langsung di dalam jurnal: pilih kelas → daftar siswa muncul otomatis (dikelompokkan per rombel bila kelasnya gabungan) → tandai Hadir/Sakit/Izin/Alpa (default Hadir). Rekap kehadiran disimpan per rombel.
 - **Riwayat jurnal** per bulan, bisa diedit/dihapus.
-- **Ekspor PDF laporan jurnal bulanan**: satu klik dari menu Riwayat, menghasilkan berkas siap cetak berisi kop madrasah, identitas guru, tabel seluruh pertemuan bulan tersebut (materi, TP, kegiatan/metode/asesmen, nilai KBC, rekap kehadiran), dan kolom tanda tangan guru & kepala madrasah.
+- **Ekspor PDF laporan jurnal bulanan**: satu klik dari Jurnal → Riwayat, menghasilkan berkas siap cetak berisi kop madrasah, identitas guru, tabel seluruh pertemuan bulan tersebut (materi, TP, kegiatan/metode/asesmen, nilai KBC, rekap kehadiran), dan kolom tanda tangan guru & kepala madrasah.
 - **Rekap absensi** per rombel per bulan (khusus kelas yang diajar sendiri) + ekspor Excel.
 - **Nilai siswa (alat bantu input RDM)** — lihat bagian di bawah.
 - Pengaturan data guru: data diri, data pendidikan/lulusan, dan kepegawaian (password dikelola admin).
@@ -53,6 +59,9 @@ lalu memindahkannya ke RDM tanpa mengetik ulang satu per satu.
   tetap terpisah per rombel mengikuti template RDM.
 - **Urutan siswa bisa disamakan dengan template Excel RDM** (Nama A–Z atau NISN,
   diatur admin) sehingga satu kolom nilai bisa disalin sekaligus tanpa tergeser.
+- **Input cepat**: tekan **Enter** untuk pindah ke siswa berikutnya, atau
+  **tempel satu kolom dari Excel**/rekap koreksian di kotak siswa pertama —
+  nilai otomatis terbagi ke siswa di bawahnya, satu baris satu siswa.
 - **Salin per kolom** ke papan klip (satu nilai per baris) — untuk di-*paste*
   langsung ke satu kolom di template RDM. Tersedia juga untuk kolom NA dan deskripsi.
 - **Leger & deskripsi**: rata-rata tiap komponen, Nilai Akhir berbobot, predikat
@@ -120,7 +129,17 @@ Tombol **Hapus** tetap ada untuk data yang salah input. Untuk siswa yang benar-b
 pindah atau berhenti, gunakan **Mutasi** agar rekap absensi dan nilai lamanya
 masih bisa dibaca.
 
-#### Rekap Nilai (tab Nilai di menu Rekap admin)
+#### Rekap Nilai (menu Nilai admin)
+
+- **Ekspor untuk Input RDM** — admin (yang menginput ke RDM) mengunduh satu
+  berkas Excel berisi **satu lembar per mapel** (per rombel × mapel bila semua
+  rombel dipilih): No, NISN, Nama, setiap kolom penilaian (`Formatif: …`,
+  `Sumatif LM: …`, `SAS: …`), Nilai Akhir, Predikat, dan Deskripsi. Bisa
+  difilter satu rombel dan/atau satu mapel. Bila satu mapel di satu rombel
+  dinilai lebih dari satu guru, muncul peringatan karena kolomnya digabung.
+- **Salin per kolom dari rincian** — di rincian nilai satu guru, tiap
+  penilaian, Nilai Akhir, dan Deskripsi punya tombol salin untuk ditempel
+  langsung ke kolom RDM.
 
 - **Kelengkapan penilaian** — satu baris per guru × rombel × mapel: berapa
   penilaian tiap jenis sudah dibuat dan berapa persen siswa sudah dinilai.
@@ -136,6 +155,31 @@ masih bisa dibaca.
 
 Rekap ini hanya mencakup tahun pelajaran & semester yang sedang berjalan, sama
 seperti menu Nilai milik guru.
+
+#### Berkas akreditasi — verifikasi, keterlaksanaan, PDF bertanda tangan
+
+Jurnal dan nilai disiapkan agar sah dipakai sebagai bukti saat akreditasi:
+
+- **Verifikasi & kunci bulanan** (menu Jurnal admin) — kepala madrasah/admin
+  memeriksa jurnal tiap guru per bulan lalu menandainya *Terverifikasi*.
+  Jurnal bulan itu langsung **terkunci**: guru tidak bisa mengubah, menambah,
+  atau menghapusnya (dijaga `firestore.rules`, bukan hanya tampilan). Ada
+  tombol *Verifikasi semua*, dan *Buka kunci* bila perlu koreksi. Status
+  verifikasi ikut tercetak di PDF jurnal bulanan.
+- **Penanda terlambat diisi** — jurnal yang dibuat lebih dari 3 hari setelah
+  tanggal mengajar ditandai di riwayat, detail, Excel (`Diisi Pada`,
+  `Terlambat (hari)`), PDF (tanggal pengisian di bawah tanggal mengajar),
+  dan kartu verifikasi. Tercatat apa adanya agar transparan bagi asesor.
+- **Tindak lanjut asesmen** — kolom baru di form jurnal (remedial/pengayaan),
+  ikut tampil di detail, Excel, dan PDF.
+- **Keterlaksanaan semester** — jumlah pertemuan per guru × mapel × rombel
+  selama semester berjalan, jumlah yang terlambat, dan pertemuan terakhir.
+  Guru yang belum punya jurnal tetap tampil (0). Bisa diekspor ke Excel.
+- **PDF jurnal per semester** — guru: tombol *PDF semester* di Jurnal → Riwayat; admin:
+  pilih periode *Semester berjalan* di *Ekspor seluruh data*.
+- **PDF daftar nilai bertanda tangan** — guru (menu Nilai) dan admin (rincian
+  nilai) bisa mencetak buku nilai: kop madrasah, seluruh kolom penilaian, NA,
+  predikat, deskripsi, dan tanda tangan guru & kepala madrasah.
 
 #### Formulir cetak — untuk guru yang tidak bisa online
 
@@ -166,12 +210,47 @@ nantinya tinggal disalin ke aplikasi saat guru mendapat koneksi.
 
 | Koleksi/Dokumen | Isi |
 |---|---|
-| `jm_config/admin` | `{username, pwHash}` |
+| `jm_akun/{key}` | `{role, username, guruId?, pwHash}` — `key` = `admin` atau `guru_<username>`; hanya admin yang bisa membaca |
+| `jm_sesi/{authUid}` | `{akun, pwHash, at}` — sesi login per perangkat |
 | `jm_config/sekolah` | `{nama, tahunPelajaran, semester, kota, kepala, nipKepala, kktpMin, kktpMapel{mapel: 0..100}, bobot{formatif,sumatif,sas}, urutSiswa, gabungRombel, rombel[], mapel[]}` |
-| `jm_guru/{id}` | `{nama, nip, username, pwHash, mapel[]}` |
+| `jm_guru/{id}` | `{nama, nip, username, mapel[], …profil}` (tanpa password) |
 | `jm_siswa/{id}` | `{nama, rombel, nisn, status:'aktif'\|'pindah'\|'berhenti'\|'lulus', statusTgl, statusKet, riwayat[{tgl,aksi,dari,ke,ket}]}` |
-| `jm_jurnal/{id}` | jurnal + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
+| `jm_verif/{guruId}_{YYYY-MM}` | `{guruId, ym, at}` — verifikasi bulanan; selama ada, jurnal guru bulan itu terkunci |
+| `jm_jurnal/{id}` | jurnal (termasuk `tindakLanjut`) + `rombelGabung[]` + `absen{siswaId: H\|S\|I\|A}` + `rekap{H,S,I,A}` + `rekapRombel{rombel:{H,S,I,A}}` |
 | `jm_nilai/{id}` | satu kolom penilaian: `{guruId, mapel, rombel, rombelGabung[], tahunPelajaran, semester, jenis, nama, urut, nilai{siswaId: 0..100}}` |
+
+## Keamanan — wajib dipasang
+
+Login memakai **Firebase Auth anonim** + dokumen sesi yang divalidasi
+**`firestore.rules`**: hash password disimpan di `jm_akun` yang tidak bisa
+dibaca guru, peran admin tidak bisa dipalsukan dari browser, guru hanya bisa
+menulis jurnal/nilainya sendiri, dan sesi otomatis tidak berlaku bila
+password direset atau akun dihapus. Ini penting agar jurnal & nilai sah
+dipakai sebagai bukti akreditasi.
+
+Urutan pemasangan (sekali saja, saat pembaruan ini pertama kali dipakai):
+
+1. **Firebase Console → Authentication → Sign-in method → aktifkan Anonymous.**
+   Lakukan *sebelum* versi baru dibuka, karena tanpa ini semua login gagal.
+2. Terbitkan versi aplikasi ini.
+3. **Admin login sekali.** Aplikasi otomatis memindahkan semua akun lama
+   (hash password di `jm_guru` dan `jm_config/admin`) ke `jm_akun`, lalu
+   menghapus hash dari `jm_guru`. Username & password tidak berubah.
+4. **Firebase Console → Firestore Database → Rules**: hapus seluruh isi lama
+   (yang `allow read, write: if request.time < ...`), salin isi
+   [`firestore.rules`](firestore.rules), lalu **Publish**. Sebelum langkah ini,
+   basis data masih terbuka seperti sebelumnya.
+
+Koleksi aplikasi lain di project yang sama (mis. Daftar Hadir Guru: `att_*`,
+`users`, `accessGrants`, …) sengaja dibiarkan terbuka seperti sebelumnya
+agar tidak berhenti bekerja — hanya koleksi `jm_*` yang dijaga.
+
+Semua guru akan diminta login ulang sekali (sesi lama di `localStorage` tidak
+dipakai lagi).
+
+Aturan diuji dengan Firestore Emulator — lihat `tests/firestore-rules.test.mjs`
+(fungsi murni: `node tests/utils.test.mjs`). Bila `firestore.rules` berubah
+(mis. pembaruan kunci verifikasi), salin ulang ke Firebase Console.
 
 ## Memulai
 

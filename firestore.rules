@@ -1,0 +1,101 @@
+rules_version = '2';
+
+// Aturan akses Jurnal Mengajar Guru.
+// Pasang lewat Firebase Console → Firestore Database → Rules (salin isi file ini),
+// atau `firebase deploy --only firestore:rules`. Lihat README bagian "Keamanan".
+//
+// Cara kerja login:
+//  - Perangkat masuk dengan Firebase Auth anonim (uid per perangkat).
+//  - Lalu menulis jm_sesi/{uid} = {akun, pwHash, at}. Penulisan hanya diterima
+//    bila pwHash sama dengan jm_akun/{akun}.pwHash — yang tidak bisa dibaca klien.
+//  - Semua akses lain memeriksa sesi itu. Password direset / akun dihapus →
+//    sesi lama otomatis tidak berlaku.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // Aplikasi lain di project yang sama (Daftar Hadir Guru: accessGrants,
+    // att_*, users, config, ...) tetap terbuka seperti sebelumnya agar tidak
+    // berhenti bekerja. Hanya koleksi berawalan jm_ yang dijaga aturan di bawah.
+    // Catatan: aturan Firestore bersifat OR, jadi pengecualian jm_ di sini wajib.
+    match /{koleksi}/{dok=**} {
+      allow read, write: if !koleksi.matches('jm_.*');
+    }
+
+    function akunDoc(key) { return get(/databases/$(db)/documents/jm_akun/$(key)).data; }
+    function sesi() { return get(/databases/$(db)/documents/jm_sesi/$(request.auth.uid)).data; }
+    function akun() { return akunDoc(sesi().akun); }
+
+    function masuk() {
+      return request.auth != null
+        && exists(/databases/$(db)/documents/jm_sesi/$(request.auth.uid))
+        && akun().pwHash == sesi().pwHash;
+    }
+    function admin() { return masuk() && akun().role == 'admin'; }
+    function guruId() { return akun().guruId; }
+
+    // Hash password: tidak pernah bisa dibaca selain oleh admin.
+    match /jm_akun/{key} {
+      allow read, write: if admin();
+      // Instalasi baru: akun admin pertama boleh dibuat selama belum ada.
+      allow create: if key == 'admin' && request.auth != null
+        && !exists(/databases/$(db)/documents/jm_akun/admin)
+        && request.resource.data.role == 'admin';
+    }
+
+    match /jm_sesi/{uid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['akun', 'pwHash', 'at'])
+        && akunDoc(request.resource.data.akun).pwHash == request.resource.data.pwHash;
+    }
+
+    match /jm_config/{id} {
+      // Nama sekolah tampil di layar login.
+      allow read: if id == 'sekolah' || admin();
+      allow write: if admin();
+    }
+
+    match /jm_guru/{id} {
+      allow read: if masuk();
+      allow write: if admin();
+      // Guru hanya boleh melengkapi profilnya sendiri, bukan nama/username/mapel.
+      allow update: if masuk() && guruId() == id
+        && !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['nama', 'username', 'mapel', 'pwHash']);
+    }
+
+    match /jm_siswa/{id} {
+      allow read: if masuk();
+      allow write: if admin();
+    }
+
+    // Verifikasi bulanan oleh kepala/admin: {guruId}_{YYYY-MM}. Selama ada,
+    // jurnal guru pada bulan itu terkunci (bukti akreditasi tidak berubah).
+    match /jm_verif/{id} {
+      allow read: if masuk();
+      allow write: if admin();
+    }
+    function terkunci(j) {
+      return exists(/databases/$(db)/documents/jm_verif/$(j.guruId + '_' + j.tanggal[0:7]));
+    }
+
+    // Jurnal & nilai: semua yang login boleh membaca (rekap), tetapi guru
+    // hanya menulis/menghapus dokumen miliknya sendiri.
+    match /jm_jurnal/{id} {
+      allow read: if masuk();
+      allow create: if admin() || (masuk() && request.resource.data.guruId == guruId()
+                                           && !terkunci(request.resource.data));
+      allow update: if admin() || (masuk() && resource.data.guruId == guruId()
+                                           && request.resource.data.guruId == guruId()
+                                           && !terkunci(resource.data) && !terkunci(request.resource.data));
+      allow delete: if admin() || (masuk() && resource.data.guruId == guruId() && !terkunci(resource.data));
+    }
+    match /jm_nilai/{id} {
+      allow read: if masuk();
+      allow create: if admin() || (masuk() && request.resource.data.guruId == guruId());
+      allow update: if admin() || (masuk() && resource.data.guruId == guruId()
+                                           && request.resource.data.guruId == guruId());
+      allow delete: if admin() || (masuk() && resource.data.guruId == guruId());
+    }
+  }
+}

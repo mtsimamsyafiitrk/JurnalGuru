@@ -6,7 +6,7 @@
 // SheetJS untuk ekspor Excel) supaya tidak membebani muat awal aplikasi.
 
 import { MONTHS, DF, KBC_VALUES } from "./constants.js";
-import { dk, fmtTanggal, rombelDoc } from "./utils.js";
+import { dk, fmtTanggal, rombelDoc, hariTerlambat } from "./utils.js";
 
 const CDN_JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 const CDN_AUTOTABLE = 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js';
@@ -68,6 +68,67 @@ function tglSel(key) {
 
 const kbcLabel = k => KBC_VALUES.find(v => v.key === k)?.label || k;
 
+// Kop madrasah (dipakai juga oleh PDF daftar nilai). Mengembalikan y di bawah garis.
+export function gambarKop(doc, judul, sekolah, sub) {
+  const PW = doc.internal.pageSize.getWidth(), M = 12;
+  doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(0, 0, 0);
+  doc.text(judul, PW / 2, 15, { align: 'center' });
+  doc.setFontSize(12);
+  doc.text(wa(sekolah.nama || '').toUpperCase(), PW / 2, 21, { align: 'center' });
+  doc.setFont('helvetica', 'normal').setFontSize(9);
+  doc.text(sub, PW / 2, 26, { align: 'center' });
+  doc.text(`Tahun Pelajaran ${wa(sekolah.tahunPelajaran || '-')}  -  Semester ${wa(sekolah.semester || '-')}`,
+    PW / 2, 30.5, { align: 'center' });
+  doc.setDrawColor(...SAGE).setLineWidth(0.8);
+  doc.line(M, 33, PW - M, 33);
+  doc.setLineWidth(0.25);
+  doc.line(M, 34.2, PW - M, 34.2);
+}
+
+// Identitas dua kolom di bawah kop: pairs = [[label, nilai], ...].
+export function gambarIdentitas(doc, kiri, kanan) {
+  const PW = doc.internal.pageSize.getWidth(), M = 12;
+  doc.setFontSize(9.5);
+  const baris = (pairs, x, labelW) => pairs.forEach(([l, v], i) => {
+    const y = 41 + i * 5;
+    doc.setFont('helvetica', 'normal').text(l, x, y);
+    doc.text(':', x + labelW, y);
+    doc.setFont('helvetica', 'bold').text(v, x + labelW + 3, y, { maxWidth: 92 });
+  });
+  baris(kiri, M, 30);
+  baris(kanan, PW / 2 + 6, 33);
+}
+
+// Blok tanda tangan kepala madrasah (kiri) & guru (kanan) mulai pada y.
+export function gambarTtd(doc, y, sekolah, guru) {
+  const PW = doc.internal.pageSize.getWidth(), M = 12;
+  const kota = wa(sekolah.kota || '').trim();
+  const kolomTtd = (x, baris1, baris2, nama, nip, align) => {
+    doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(0, 0, 0);
+    doc.text(baris1, x, y, { align });
+    doc.text(baris2, x, y + 5, { align });
+    doc.setFont('helvetica', 'bold');
+    doc.text(nama || '(..............................................)', x, y + 27, { align });
+    doc.setFont('helvetica', 'normal').setFontSize(8.5);
+    doc.text('NIP. ' + (nip || '.........................'), x, y + 32, { align });
+  };
+  kolomTtd(M, 'Mengetahui,', 'Kepala Madrasah', wa(sekolah.kepala || ''), wa(sekolah.nipKepala || ''), 'left');
+  kolomTtd(PW - M, (kota ? kota + ', ' : '') + fmtTanggal(dk()), 'Guru Mata Pelajaran',
+    wa(guru.nama || ''), wa(guru.nip || ''), 'right');
+}
+
+// Nomor halaman & tanggal cetak di setiap halaman (panggil paling akhir).
+export function gambarNomorHalaman(doc) {
+  const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 12;
+  const n = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120, 120, 120);
+    doc.text(`Halaman ${p} dari ${n}`, PW - M, PH - 6, { align: 'right' });
+    doc.text(`Dicetak: ${fmtTanggal(dk())}`, M, PH - 6);
+  }
+}
+
 /**
  * Bangun dokumen PDF laporan jurnal bulanan seorang guru.
  * @param {object} o
@@ -77,8 +138,8 @@ const kbcLabel = k => KBC_VALUES.find(v => v.key === k)?.label || k;
  * @param {Array}  o.list     jurnal bulan tsb (akan diurutkan berdasar tanggal)
  * @returns {Promise<object>} instance jsPDF
  */
-export async function buildJurnalBulananPDF({ sekolah, guru, ym, list }) {
-  return buildJurnalPDF({ sekolah, periode: namaBulan(ym), bagian: [{ guru, list }] });
+export async function buildJurnalBulananPDF({ sekolah, guru, ym, list, verif }) {
+  return buildJurnalPDF({ sekolah, periode: namaBulan(ym), bagian: [{ guru, list, verif }] });
 }
 
 /**
@@ -86,7 +147,7 @@ export async function buildJurnalBulananPDF({ sekolah, guru, ym, list }) {
  * mulai di halaman baru dengan kop, tabel, dan tanda tangannya sendiri.
  * @param {object} o
  * @param {string} o.periode  label periode, mis. "Juli 2026" atau "Seluruh Data"
- * @param {Array}  o.bagian   [{guru, list}]
+ * @param {Array}  o.bagian   [{guru, list, verif?}] — verif {at} bila bulan itu sudah diverifikasi
  */
 export async function buildJurnalPDF({ sekolah, periode, bagian }) {
   const jsPDF = await ensurePDF();
@@ -94,26 +155,14 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
   const PW = doc.internal.pageSize.getWidth();   // 297 mm
   const PH = doc.internal.pageSize.getHeight();  // 210 mm
   const M = 12;                                  // margin kiri/kanan
-  const tglCetak = fmtTanggal(dk());
 
-  bagian.forEach(({ guru, list }, idx) => {
+  bagian.forEach(({ guru, list, verif }, idx) => {
     if (idx) doc.addPage();
     const rows = [...list].sort((a, b) =>
       (a.tanggal || '').localeCompare(b.tanggal || '') || (a.createdAt || 0) - (b.createdAt || 0));
 
     // ── Kop madrasah (halaman 1) ──
-    doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(0, 0, 0);
-    doc.text('JURNAL MENGAJAR GURU', PW / 2, 15, { align: 'center' });
-    doc.setFontSize(12);
-    doc.text(wa(sekolah.nama || '').toUpperCase(), PW / 2, 21, { align: 'center' });
-    doc.setFont('helvetica', 'normal').setFontSize(9);
-    doc.text('Kurikulum Merdeka berbasis KBC (Kurikulum Berbasis Cinta)', PW / 2, 26, { align: 'center' });
-    doc.text(`Tahun Pelajaran ${wa(sekolah.tahunPelajaran || '-')}  -  Semester ${wa(sekolah.semester || '-')}`,
-      PW / 2, 30.5, { align: 'center' });
-    doc.setDrawColor(...SAGE).setLineWidth(0.8);
-    doc.line(M, 33, PW - M, 33);
-    doc.setLineWidth(0.25);
-    doc.line(M, 34.2, PW - M, 34.2);
+    gambarKop(doc, 'JURNAL MENGAJAR GURU', sekolah, 'Kurikulum Merdeka berbasis KBC (Kurikulum Berbasis Cinta)');
 
     // ── Identitas guru & periode (dua kolom) ──
     const total = { H: 0, S: 0, I: 0, A: 0 };
@@ -131,15 +180,8 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
       ['Jumlah Pertemuan', `${rows.length} pertemuan`],
       ['Rekap Kehadiran', `H ${total.H}  |  S ${total.S}  |  I ${total.I}  |  A ${total.A}`],
     ];
-    doc.setFontSize(9.5);
-    const barisIdentitas = (pairs, x, labelW) => pairs.forEach(([l, v], i) => {
-      const y = 41 + i * 5;
-      doc.setFont('helvetica', 'normal').text(l, x, y);
-      doc.text(':', x + labelW, y);
-      doc.setFont('helvetica', 'bold').text(v, x + labelW + 3, y, { maxWidth: 92 });
-  });
-    barisIdentitas(kiri, M, 30);
-    barisIdentitas(kanan, PW / 2 + 6, 33);
+    if (verif) kiri.push(['Verifikasi', `Terverifikasi ${fmtTanggal(dk(new Date(verif.at)))}`]);
+    gambarIdentitas(doc, kiri, kanan);
 
     // Kop ringkas untuk setiap halaman selain halaman pertama.
     const kopLanjutan = () => {
@@ -174,6 +216,7 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
         wa(j.kegiatan || ''),
         j.metode ? 'Metode: ' + wa(j.metode) : '',
         j.asesmen ? 'Asesmen: ' + wa(j.asesmen) : '',
+        j.tindakLanjut ? 'Tindak lanjut: ' + wa(j.tindakLanjut) : '',
       ].filter(Boolean).join('\n') || '-';
       const kbc = [
         (j.kbc || []).map(kbcLabel).join(', '),
@@ -189,7 +232,9 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
         ? rombel.map(r => rekapR[r]?.[kunci] ?? 0).join('\n')
         : (j.rekap?.[kunci] ?? 0);
       return [
-        i + 1, tglSel(j.tanggal), wa(j.jamKe || '-'),
+        // Jurnal yang diisi terlambat ditandai apa adanya (transparan saat akreditasi).
+        i + 1, tglSel(j.tanggal) + (hariTerlambat(j) ? `\n(diisi ${dk(new Date(j.createdAt)).split('-').reverse().join('-')})` : ''),
+        wa(j.jamKe || '-'),
         wa(rombel.join('\n') || j.rombel || '-'), wa(j.mapel || '-'),
         materi, kegiatan, kbc,
         sel('H'), sel('S'), sel('I'), sel('A'),
@@ -198,7 +243,7 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
 
     doc.autoTable({
       head, body,
-      startY: 58,
+      startY: verif ? 63 : 58,
       margin: { top: 16, left: M, right: M, bottom: 16 },
       theme: 'grid',
       styles: {
@@ -244,32 +289,10 @@ export async function buildJurnalPDF({ sekolah, periode, bagian }) {
       y += 8;
     }
 
-    const kota = wa(sekolah.kota || '').trim();
-    const kolomTtd = (x, baris1, baris2, nama, nip, align) => {
-      doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(0, 0, 0);
-      doc.text(baris1, x, y, { align });
-      doc.text(baris2, x, y + 5, { align });
-      doc.setFont('helvetica', 'bold');
-      const namaTeks = nama || '(..............................................)';
-      doc.text(namaTeks, x, y + 27, { align });
-      doc.setFont('helvetica', 'normal').setFontSize(8.5);
-      doc.text('NIP. ' + (nip || '.........................'), x, y + 32, { align });
-    };
-    kolomTtd(M, 'Mengetahui,', 'Kepala Madrasah',
-      wa(sekolah.kepala || ''), wa(sekolah.nipKepala || ''), 'left');
-    kolomTtd(PW - M, (kota ? kota + ', ' : '') + tglCetak, 'Guru Mata Pelajaran',
-      wa(guru.nama || ''), wa(guru.nip || ''), 'right');
+    gambarTtd(doc, y, sekolah, guru);
   });
 
-  // ── Nomor halaman (setelah jumlah halaman final diketahui) ──
-  const n = doc.internal.getNumberOfPages();
-  for (let p = 1; p <= n; p++) {
-    doc.setPage(p);
-    doc.setFont('helvetica', 'normal').setFontSize(7.5).setTextColor(120, 120, 120);
-    doc.text(`Halaman ${p} dari ${n}`, PW - M, PH - 6, { align: 'right' });
-    doc.text(`Dicetak: ${tglCetak}`, M, PH - 6);
-  }
-
+  gambarNomorHalaman(doc);
   return doc;
 }
 

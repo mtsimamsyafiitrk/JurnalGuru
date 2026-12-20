@@ -71,6 +71,7 @@
     </div>
   </div>
   <div class="body">
+    <div id="g-subtab" class="tabbar" style="margin-bottom:12px;display:none"></div>
     <div id="page-g-home" class="page"></div>
 
     <div id="page-g-jurnal" class="page">
@@ -91,6 +92,7 @@
           <div class="input-wrap"><label>Metode / Model</label><select id="j-metode" class="input"></select></div>
           <div class="input-wrap"><label>Asesmen</label><select id="j-asesmen" class="input"></select></div>
         </div>
+        <div class="input-wrap"><label>Tindak Lanjut Asesmen</label><textarea id="j-tindak" class="input" rows="2" placeholder="cth: remedial untuk 4 siswa di bawah KKTP, pengayaan soal HOTS (opsional)"></textarea></div>
 
         <div class="input-wrap">
           <label>Integrasi Nilai Cinta (KBC)</label>
@@ -124,9 +126,7 @@
   <nav class="navbar">
     <button class="nav-btn active" data-page="home" onclick="gNav('home')"><span data-ico="home" data-size="20"></span>Beranda</button>
     <button class="nav-btn" data-page="jurnal" onclick="gNav('jurnal')"><span data-ico="pen" data-size="20"></span>Jurnal</button>
-    <button class="nav-btn" data-page="riwayat" onclick="gNav('riwayat')"><span data-ico="book" data-size="20"></span>Riwayat</button>
     <button class="nav-btn" data-page="nilai" onclick="gNav('nilai')"><span data-ico="star" data-size="20"></span>Nilai</button>
-    <button class="nav-btn" data-page="rekap" onclick="gNav('rekap')"><span data-ico="chart" data-size="20"></span>Rekap</button>
     <button class="nav-btn" data-page="akun" onclick="gNav('akun')"><span data-ico="user" data-size="20"></span>Akun</button>
   </nav>
 </div>
@@ -144,6 +144,7 @@
     </div>
   </div>
   <div class="body">
+    <div id="a-subtab" class="tabbar" style="margin-bottom:12px;display:none"></div>
     <div id="page-a-home" class="page"></div>
     <div id="page-a-guru" class="page"></div>
     <div id="page-a-siswa" class="page"></div>
@@ -154,10 +155,9 @@
 
   <nav class="navbar">
     <button class="nav-btn active" data-page="home" onclick="aNav('home')"><span data-ico="home" data-size="20"></span>Beranda</button>
-    <button class="nav-btn" data-page="guru" onclick="aNav('guru')"><span data-ico="users" data-size="20"></span>Guru</button>
-    <button class="nav-btn" data-page="siswa" onclick="aNav('siswa')"><span data-ico="grad" data-size="20"></span>Siswa</button>
+    <button class="nav-btn" data-page="data" onclick="aNav('guru')"><span data-ico="users" data-size="20"></span>Data</button>
     <button class="nav-btn" data-page="jurnal" onclick="aNav('jurnal')"><span data-ico="clipboard" data-size="20"></span>Jurnal</button>
-    <button class="nav-btn" data-page="rekap" onclick="aNav('rekap')"><span data-ico="chart" data-size="20"></span>Rekap</button>
+    <button class="nav-btn" data-page="nilai" onclick="aNav('nilai')"><span data-ico="star" data-size="20"></span>Nilai</button>
     <button class="nav-btn" data-page="set" onclick="aNav('set')"><span data-ico="sliders" data-size="20"></span>Setelan</button>
   </nav>
 </div>
@@ -280,7 +280,7 @@
   <div class="modal-box modal-lg">
     <div class="modal-title"><span data-ico="download" data-size="17"></span> Ekspor Seluruh Data Jurnal</div>
     <div class="hint" style="margin-bottom:12px">
-      Memuat <b>semua jurnal yang pernah tercatat</b> untuk guru yang dipilih. PDF berisi satu bagian per guru
+      Memuat jurnal guru yang dipilih pada periode di bawah. PDF berisi satu bagian per guru
       (kop madrasah, tabel jurnal, kolom tanda tangan); Excel berisi seluruhnya dalam satu sheet.
     </div>
     <div class="input-wrap" style="margin-bottom:4px;display:flex;justify-content:space-between;align-items:center">
@@ -288,6 +288,10 @@
       <button class="btn-ghost" onclick="esPilihSemua()">Pilih / hapus semua</button>
     </div>
     <div id="es-guru" class="kbc-wrap" style="margin-bottom:12px"></div>
+    <div class="input-wrap"><label>Periode</label><select id="es-periode" class="input">
+      <option value="semester">Semester berjalan</option>
+      <option value="semua">Seluruh data</option>
+    </select></div>
     <div id="es-info" class="hint"></div>
     <div class="modal-btns">
       <button class="btn btn-gray" onclick="closeModal('modal-ekspor-semua')">Batal</button>
