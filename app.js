@@ -2251,18 +2251,25 @@ async function prosesUploadSiswa() {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
     const parsed = bacaBarisSiswa(rows);
     if (!parsed.length) { hideLoading(); showToast('Tidak ada baris valid. Pastikan ada kolom Nama & Rombel.', false); return; }
-    const rencana = rencanaUploadSiswa(parsed, siswaList, rombelListSiswa());
+    // Sisa upload versi lama yang membaca kolom "Jenis Kelamin" sebagai NISN:
+    // NISN-nya "L"/"P" (tak mungkin NISN asli) — dibersihkan sekalian.
+    const palsu = siswaList.filter(x => /^[LP]$/i.test(String(x.nisn || '').trim()));
+    const asli = siswaList.filter(x => !palsu.includes(x));
+    // Penulisan rombel siswa asli diutamakan ("7 A" menang atas "7A" buatan upload lama).
+    const rombelAda = [...new Set([...asli.map(x => x.rombel), ...rombelListSiswa()])].filter(Boolean);
+    const rencana = rencanaUploadSiswa(parsed, asli, rombelAda);
     hideLoading();
     const nCocok = rencana.filter(x => x.id).length, baruList = rencana.filter(x => !x.id);
     const nPindah = rencana.filter(x => x.pindah).length, nNisn = rencana.filter(x => x.nisnBaru).length;
     confirmAction('Periksa Sebelum Upload',
       `<b>${parsed.length}</b> baris terbaca.<br>
        • <b>${nCocok}</b> cocok dengan siswa yang sudah ada${nNisn ? ` (NISN diisi/diperbarui: <b>${nNisn}</b>)` : ''}${nPindah ? `, <b>${nPindah}</b> pindah rombel` : ''}<br>
+       ${palsu.length ? `• <b>${palsu.length}</b> data ganda dari upload sebelumnya (NISN "L"/"P") dihapus<br>` : ''}
        • <b>${baruList.length}</b> siswa baru${baruList.length ? `:<div class="hint" style="max-height:140px;overflow:auto;margin-top:4px">${
          baruList.map(x => esc(x.p.nama) + ' (' + esc(x.p.rombel) + ')').join('<br>')}</div>` : ''}
        <div class="hint" style="margin-top:6px">Siswa dicocokkan lewat NISN, atau nama bila NISN di aplikasi masih kosong.
        Jika ada nama di daftar "baru" yang sebenarnya sudah ada, batalkan dan samakan ejaannya dulu.</div>`,
-      () => jalankanUploadSiswa(parsed, rencana));
+      () => jalankanUploadSiswa(parsed, rencana, palsu));
   } catch (e) { console.error(e); hideLoading(); showToast('Gagal membaca file. Pastikan format .xlsx.', false); }
 }
 
@@ -2298,7 +2305,8 @@ function bacaBarisSiswa(rows) {
 function rencanaUploadSiswa(parsed, siswa, rombelAda) {
   const kunci = t => String(t || '').toUpperCase().replace(/\s+/g, ' ').trim();
   const rombelKey = t => String(t).toUpperCase().replace(/\s+/g, '');
-  const rombelMap = Object.fromEntries(rombelAda.map(r => [rombelKey(r), r]));
+  const rombelMap = {};
+  for (const r of rombelAda) rombelMap[rombelKey(r)] ??= r; // yang pertama menang
   const byNisn = new Map(siswa.filter(s => s.nisn).map(s => [String(s.nisn), s]));
   const byNama = new Map();
   for (const s of siswa) {
@@ -2323,9 +2331,10 @@ function rencanaUploadSiswa(parsed, siswa, rombelAda) {
   });
 }
 
-async function jalankanUploadSiswa(parsed, rencana) {
+async function jalankanUploadSiswa(parsed, rencana, palsu = []) {
   showLoading(`Mengunggah ${parsed.length} siswa...`);
   try {
+    for (const x of palsu) await deleteDoc(doc(fs, 'jm_siswa', x.id));
     let baru = 0, update = 0;
     for (const { p, id, lama, pindah } of rencana) {
       // Siswa yang sudah ada hanya diperbarui datanya; status mutasi dan
@@ -2345,11 +2354,16 @@ async function jalankanUploadSiswa(parsed, rencana) {
       }
     }
     // Tambahkan rombel baru ke pengaturan agar muncul di semua dropdown.
-    const newRombel = [...new Set([...(sekolah.rombel || []), ...parsed.map(p => p.rombel)])].sort(cmpRombel);
-    if (newRombel.length !== (sekolah.rombel || []).length) await saveSekolahDoc({ rombel: newRombel });
     await loadSiswa();
+    // Buang rombel kosong yang hanya beda spasi dengan rombel lain (mis. "7A"
+    // sisa upload lama di samping "7 A").
+    const kunciR = r => String(r).toUpperCase().replace(/\s+/g, '');
+    const semuaR = [...new Set([...(sekolah.rombel || []), ...parsed.map(p => p.rombel)])];
+    const newRombel = semuaR.filter(r => siswaByRombelSemua(r).length
+      || !semuaR.some(o => o !== r && kunciR(o) === kunciR(r))).sort(cmpRombel);
+    if (newRombel.join('|') !== (sekolah.rombel || []).join('|')) await saveSekolahDoc({ rombel: newRombel });
     closeModal('modal-upload');
-    showToast(`Upload selesai: ${baru} siswa baru, ${update} diperbarui.`);
+    showToast(`Upload selesai: ${baru} siswa baru, ${update} diperbarui${palsu.length ? `, ${palsu.length} data ganda dihapus` : ''}.`);
     renderASiswa();
   } catch (e) { console.error(e); showToast('Gagal menyimpan. Sebagian data mungkin sudah masuk — periksa daftar lalu ulangi upload.', false); await loadSiswa().catch(() => {}); renderASiswa(); }
   hideLoading();

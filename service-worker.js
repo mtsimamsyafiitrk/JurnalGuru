@@ -2,7 +2,7 @@
 // Strategi: online-first dengan fallback cache untuk shell aplikasi.
 // Data aktual selalu diambil dari Firestore.
 
-const CACHE_VERSION = 'jm-v16';
+const CACHE_VERSION = 'jm-v17';
 const CACHE_NAME = `jurnal-mengajar-${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [
@@ -52,7 +52,9 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(event.request)
+    // no-cache: selalu cek ke server agar versi baru langsung terpakai
+    // (cache HTTP GitHub Pages bisa menahan berkas lama ±10 menit).
+    fetch(event.request.mode === 'navigate' ? event.request : new Request(event.request, { cache: 'no-cache' }))
       .then((resp) => {
         const copy = resp.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
