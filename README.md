@@ -28,12 +28,18 @@ cakupan aslinya.
 
 ## Fitur
 
+**Menu ringkas.** Guru: *Beranda · Jurnal · Nilai · Akun* — menu Jurnal berisi
+sub-tab *Isi Jurnal · Riwayat · Rekap Absensi*. Admin: *Beranda · Data · Jurnal ·
+Nilai · Setelan* — *Data* berisi sub-tab *Guru · Siswa*, *Jurnal* berisi
+*Monitor & Verifikasi · Rekap Absensi*, dan *Nilai* berisi rekap nilai serta
+ekspor RDM.
+
 ### 👨‍🏫 Guru
 - **Isi jurnal mengajar** per pertemuan: tanggal, jam ke, kelas (rombel tunggal atau gabungan seperti 7A+7B), mapel, materi/topik, tujuan pembelajaran (TP), kegiatan, metode/model, dan asesmen.
 - **Integrasi Nilai Cinta (KBC)**: pilih nilai cinta yang diintegrasikan (Cinta Allah & Rasul-Nya, Cinta Ilmu, Cinta Diri & Sesama, Cinta Lingkungan, Cinta Tanah Air) beserta wujud penerapannya.
 - **Absensi siswa** langsung di dalam jurnal: pilih kelas → daftar siswa muncul otomatis (dikelompokkan per rombel bila kelasnya gabungan) → tandai Hadir/Sakit/Izin/Alpa (default Hadir). Rekap kehadiran disimpan per rombel.
 - **Riwayat jurnal** per bulan, bisa diedit/dihapus.
-- **Ekspor PDF laporan jurnal bulanan**: satu klik dari menu Riwayat, menghasilkan berkas siap cetak berisi kop madrasah, identitas guru, tabel seluruh pertemuan bulan tersebut (materi, TP, kegiatan/metode/asesmen, nilai KBC, rekap kehadiran), dan kolom tanda tangan guru & kepala madrasah.
+- **Ekspor PDF laporan jurnal bulanan**: satu klik dari Jurnal → Riwayat, menghasilkan berkas siap cetak berisi kop madrasah, identitas guru, tabel seluruh pertemuan bulan tersebut (materi, TP, kegiatan/metode/asesmen, nilai KBC, rekap kehadiran), dan kolom tanda tangan guru & kepala madrasah.
 - **Rekap absensi** per rombel per bulan (khusus kelas yang diajar sendiri) + ekspor Excel.
 - **Nilai siswa (alat bantu input RDM)** — lihat bagian di bawah.
 - Pengaturan data guru: data diri, data pendidikan/lulusan, dan kepegawaian (password dikelola admin).
@@ -123,7 +129,7 @@ Tombol **Hapus** tetap ada untuk data yang salah input. Untuk siswa yang benar-b
 pindah atau berhenti, gunakan **Mutasi** agar rekap absensi dan nilai lamanya
 masih bisa dibaca.
 
-#### Rekap Nilai (tab Nilai di menu Rekap admin)
+#### Rekap Nilai (menu Nilai admin)
 
 - **Ekspor untuk Input RDM** — admin (yang menginput ke RDM) mengunduh satu
   berkas Excel berisi **satu lembar per mapel** (per rombel × mapel bila semua
@@ -169,7 +175,7 @@ Jurnal dan nilai disiapkan agar sah dipakai sebagai bukti saat akreditasi:
 - **Keterlaksanaan semester** — jumlah pertemuan per guru × mapel × rombel
   selama semester berjalan, jumlah yang terlambat, dan pertemuan terakhir.
   Guru yang belum punya jurnal tetap tampil (0). Bisa diekspor ke Excel.
-- **PDF jurnal per semester** — guru: tombol *PDF semester* di Riwayat; admin:
+- **PDF jurnal per semester** — guru: tombol *PDF semester* di Jurnal → Riwayat; admin:
   pilih periode *Semester berjalan* di *Ekspor seluruh data*.
 - **PDF daftar nilai bertanda tangan** — guru (menu Nilai) dan admin (rincian
   nilai) bisa mencetak buku nilai: kop madrasah, seluruh kolom penilaian, NA,

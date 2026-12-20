@@ -448,11 +448,26 @@ async function enterApp() {
 }
 
 // ── NAVIGASI ──
-function navTo(prefix, page) {
+// Menu bawah dibuat ringkas: beberapa halaman dikelompokkan di bawah satu
+// tombol menu dan dipilih lewat sub-tab di atas halaman.
+const SUBTAB = {
+  guru: { jurnal: [['jurnal', 'Isi Jurnal'], ['riwayat', 'Riwayat'], ['rekap', 'Rekap Absensi']] },
+  admin: {
+    data: [['guru', 'Guru'], ['siswa', 'Siswa']],
+    jurnal: [['jurnal', 'Monitor & Verifikasi'], ['rekap', 'Rekap Absensi']],
+  },
+};
+function navTo(prefix, page, grupPaksa) {
   const screen = document.getElementById('screen-' + prefix);
   screen.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   screen.querySelector(`#page-${prefix === 'guru' ? 'g' : 'a'}-${page}`).classList.add('active');
-  screen.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  const grup = grupPaksa || Object.keys(SUBTAB[prefix]).find(k => SUBTAB[prefix][k].some(([p]) => p === page)) || page;
+  screen.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === grup));
+  const bar = document.getElementById(prefix === 'guru' ? 'g-subtab' : 'a-subtab');
+  const tabs = grupPaksa ? null : SUBTAB[prefix][grup];
+  bar.style.display = tabs ? '' : 'none';
+  bar.innerHTML = (tabs || []).map(([p, label]) =>
+    `<button class="btn-tab ${p === page ? 'active' : ''}" onclick="${prefix === 'guru' ? 'gNav' : 'aNav'}('${p}')">${label}</button>`).join('');
   window.scrollTo(0, 0);
 }
 function gNav(page) {
@@ -464,12 +479,22 @@ function gNav(page) {
   if (page === 'akun') renderGAkun();
 }
 function aNav(page) {
+  // Rekap absensi & rekap nilai memakai halaman yang sama (page-a-rekap):
+  // absensi masuk kelompok Jurnal, nilai jadi menu sendiri.
+  if (page === 'rekap' || page === 'nilai') {
+    const el = document.getElementById('page-a-rekap');
+    el.dataset.tab = page === 'nilai' ? 'nilai' : 'absensi';
+    // Guru bisa saja baru mengisi nilai: ambil ulang tiap kali menu dibuka.
+    if (page === 'nilai') { nilaiSemuaLoaded = false; delete el.dataset.detail; }
+    navTo('admin', 'rekap', page === 'nilai' ? 'nilai' : null);
+    renderARekap();
+    return;
+  }
   navTo('admin', page);
   if (page === 'home') renderAHome();
   if (page === 'guru') renderAGuru();
   if (page === 'siswa') renderASiswa();
   if (page === 'jurnal') renderAJurnal();
-  if (page === 'rekap') renderARekap();
   if (page === 'set') renderASet();
 }
 
@@ -2525,7 +2550,7 @@ async function unduhEksporSemua(format) {
 }
 
 // ═══════════════════ EKSPOR PDF: JURNAL BULANAN PER GURU ═══════════════════
-// Dipakai dua sisi: guru mencetak jurnalnya sendiri dari menu Riwayat, admin
+// Dipakai dua sisi: guru mencetak jurnalnya sendiri dari Jurnal → Riwayat, admin
 // mencetak jurnal guru mana pun dari menu Monitor Jurnal.
 
 async function exportPdfJurnalBulanan(guru, ym, fetchList) {
@@ -2548,7 +2573,7 @@ async function exportPdfJurnalBulanan(guru, ym, fetchList) {
   hideLoading();
 }
 
-// Guru: jurnal miliknya sendiri, bulan yang sedang dipilih di menu Riwayat.
+// Guru: jurnal miliknya sendiri, bulan yang sedang dipilih di Jurnal → Riwayat.
 function exportPdfRiwayat() {
   const ym = document.getElementById('page-g-riwayat').dataset.bulan || dk().slice(0, 7);
   return exportPdfJurnalBulanan(currentUser, ym, async () =>
@@ -2621,28 +2646,13 @@ async function unduhFormulirPDF() {
 }
 
 // ═══════════════════ REKAP ABSENSI (guru & admin) ═══════════════════
-// Halaman Rekap admin punya dua tab: absensi (lama) dan nilai. Navbar admin
-// sudah padat, jadi rekap nilai menumpang di sini alih-alih jadi menu baru.
+// page-a-rekap menampung dua tampilan: rekap absensi (sub-tab Jurnal) dan
+// rekap nilai/ekspor RDM (menu Nilai). Pilihannya di dataset.tab (lihat aNav).
 function renderARekap() {
   const el = document.getElementById('page-a-rekap');
-  const tab = el.dataset.tab || 'absensi';
-  el.innerHTML = `
-    <div class="tabbar" style="margin-bottom:12px">
-      <button class="btn-tab ${tab === 'absensi' ? 'active' : ''}" onclick="aRekapTab('absensi')">${ico('check-square', 15)} Absensi</button>
-      <button class="btn-tab ${tab === 'nilai' ? 'active' : ''}" onclick="aRekapTab('nilai')">${ico('star', 15)} Nilai</button>
-    </div>
-    <div id="a-rekap-body"></div>`;
-  if (tab === 'absensi') renderRekapPage('page-a-rekap', false, 'a-rekap-body');
-  else renderARekapNilai();
-}
-
-function aRekapTab(tab) {
-  const el = document.getElementById('page-a-rekap');
-  el.dataset.tab = tab;
-  // Guru bisa saja baru mengisi nilai; ambil ulang tiap kali tab dibuka,
-  // tetapi tidak saat berpindah rombel atau membuka rincian.
-  if (tab === 'nilai') { nilaiSemuaLoaded = false; delete el.dataset.detail; }
-  renderARekap();
+  el.innerHTML = `<div id="a-rekap-body"></div>`;
+  if (el.dataset.tab === 'nilai') renderARekapNilai();
+  else renderRekapPage('page-a-rekap', false, 'a-rekap-body');
 }
 
 // State filter dibaca dari elemen pageId (yang tetap ada saat tab berganti),
@@ -3522,7 +3532,7 @@ Object.assign(window, {
   exportPdfRiwayat, exportPdfJurnalGuru,
   openModalFormulir, mfToggleRombel, unduhFormulirPDF,
   rekapSet, exportRekap,
-  aRekapTab, bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
+  bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
   pasteNilai, enterNilai,
   nilaiFilter, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
