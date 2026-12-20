@@ -2,7 +2,7 @@
 // Strategi: online-first dengan fallback cache untuk shell aplikasi.
 // Data aktual selalu diambil dari Firestore.
 
-const CACHE_VERSION = 'jm-v15';
+const CACHE_VERSION = 'jm-v16';
 const CACHE_NAME = `jurnal-mengajar-${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [

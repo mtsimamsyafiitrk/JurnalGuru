@@ -237,7 +237,7 @@
     <div class="hint" style="margin-bottom:10px">
       File Excel (.xlsx) dengan kolom: <b>Nama</b>, <b>Rombel</b>, <b>NISN</b>, dan <b>Status</b> (opsional;
       Aktif/Pindah Sekolah/Berhenti/Lulus) — baris pertama = judul kolom.
-      Data akan <b>ditambahkan</b> ke daftar; NISN yang sudah ada akan diperbarui tanpa menghapus status mutasinya.
+      Siswa yang sudah ada dicocokkan lewat <b>NISN</b>, atau lewat <b>nama</b> bila NISN-nya di aplikasi masih kosong — datanya diperbarui tanpa menghapus status mutasi. Sisanya ditambahkan sebagai siswa baru. Ringkasan ditampilkan dulu sebelum disimpan.
     </div>
     <button class="btn-ghost" style="width:100%;margin-bottom:10px" onclick="downloadTemplateSiswa()"><span data-ico="download" data-size="14"></span> Unduh Template Excel</button>
     <input id="up-file" type="file" accept=".xlsx,.xls,.csv" class="input" style="padding:9px"/>

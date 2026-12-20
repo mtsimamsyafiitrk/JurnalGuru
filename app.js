@@ -2249,40 +2249,92 @@ async function prosesUploadSiswa() {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf);
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
-    const norm = k => k.toLowerCase().replace(/[^a-z]/g, '');
-    const parsed = [];
-    // Kolom Status opsional — memudahkan memasukkan sekaligus siswa yang sudah
-    // pindah/berhenti dari berkas dapodik/EMIS tanpa harus mengubah satu per satu.
-    const keStatus = v => {
-      const t = String(v).trim().toLowerCase();
-      return SISWA_STATUS.find(x => x.key === t || x.label.toLowerCase() === t)?.key || '';
-    };
-    for (const r of rows) {
-      let nama = '', rombel = '', nisn = '', status = '';
-      for (const [k, v] of Object.entries(r)) {
-        const nk = norm(k);
-        if (nk.includes('nama')) nama = String(v).trim();
-        else if (nk.includes('rombel') || nk.includes('kelas')) rombel = String(v).trim().toUpperCase();
-        else if (nk.includes('nisn') || nk.includes('nis')) nisn = String(v).trim();
-        else if (nk.includes('status')) status = keStatus(v);
-      }
-      if (nama && rombel) parsed.push({ nama, rombel, nisn, status });
-    }
+    const parsed = bacaBarisSiswa(rows);
     if (!parsed.length) { hideLoading(); showToast('Tidak ada baris valid. Pastikan ada kolom Nama & Rombel.', false); return; }
-    showLoading(`Mengunggah ${parsed.length} siswa...`);
-    const byNisn = Object.fromEntries(siswaList.filter(s => s.nisn).map(s => [s.nisn, s.id]));
+    const rencana = rencanaUploadSiswa(parsed, siswaList, rombelListSiswa());
+    hideLoading();
+    const nCocok = rencana.filter(x => x.id).length, baruList = rencana.filter(x => !x.id);
+    const nPindah = rencana.filter(x => x.pindah).length, nNisn = rencana.filter(x => x.nisnBaru).length;
+    confirmAction('Periksa Sebelum Upload',
+      `<b>${parsed.length}</b> baris terbaca.<br>
+       • <b>${nCocok}</b> cocok dengan siswa yang sudah ada${nNisn ? ` (NISN diisi/diperbarui: <b>${nNisn}</b>)` : ''}${nPindah ? `, <b>${nPindah}</b> pindah rombel` : ''}<br>
+       • <b>${baruList.length}</b> siswa baru${baruList.length ? `:<div class="hint" style="max-height:140px;overflow:auto;margin-top:4px">${
+         baruList.map(x => esc(x.p.nama) + ' (' + esc(x.p.rombel) + ')').join('<br>')}</div>` : ''}
+       <div class="hint" style="margin-top:6px">Siswa dicocokkan lewat NISN, atau nama bila NISN di aplikasi masih kosong.
+       Jika ada nama di daftar "baru" yang sebenarnya sudah ada, batalkan dan samakan ejaannya dulu.</div>`,
+      () => jalankanUploadSiswa(parsed, rencana));
+  } catch (e) { console.error(e); hideLoading(); showToast('Gagal membaca file. Pastikan format .xlsx.', false); }
+}
+
+// Baca baris Excel → {nama, rombel, nisn, status}. Kolom dicari dari judulnya
+// (berkas EMIS/Dapodik bisa memuat kolom lain); kolom pertama yang cocok dipakai.
+function bacaBarisSiswa(rows) {
+  const norm = k => k.toLowerCase().replace(/[^a-z]/g, '');
+  // Kolom Status opsional — memudahkan memasukkan sekaligus siswa yang sudah
+  // pindah/berhenti dari berkas dapodik/EMIS tanpa harus mengubah satu per satu.
+  const keStatus = v => {
+    const t = String(v).trim().toLowerCase();
+    return SISWA_STATUS.find(x => x.key === t || x.label.toLowerCase() === t)?.key || '';
+  };
+  const parsed = [];
+  for (const r of rows) {
+    let nama = '', rombel = '', nisn = '', status = '';
+    for (const [k, v] of Object.entries(r)) {
+      const nk = norm(k);
+      // startsWith, bukan includes: "Jenis Kelamin" mengandung "nis".
+      if (nk.startsWith('nama')) nama ||= String(v).trim();
+      else if (nk.startsWith('rombel') || nk.startsWith('kelas')) rombel ||= String(v).trim().toUpperCase();
+      else if (nk === 'nisn' || nk === 'nis') nisn ||= String(v).trim();
+      else if (nk.startsWith('status')) status ||= keStatus(v);
+    }
+    if (nama && rombel) parsed.push({ nama, rombel, nisn, status });
+  }
+  return parsed;
+}
+
+// Pasangkan tiap baris dengan siswa yang sudah ada: NISN dulu, lalu nama
+// (tanpa beda huruf besar/spasi) bila NISN siswa itu di aplikasi masih kosong.
+// Penulisan rombel diseragamkan dengan yang sudah ada ("7A" = "7 A").
+function rencanaUploadSiswa(parsed, siswa, rombelAda) {
+  const kunci = t => String(t || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  const rombelKey = t => String(t).toUpperCase().replace(/\s+/g, '');
+  const rombelMap = Object.fromEntries(rombelAda.map(r => [rombelKey(r), r]));
+  const byNisn = new Map(siswa.filter(s => s.nisn).map(s => [String(s.nisn), s]));
+  const byNama = new Map();
+  for (const s of siswa) {
+    if (s.nisn) continue;
+    const k = kunci(s.nama);
+    byNama.set(k, [...(byNama.get(k) || []), s]);
+  }
+  const terpakai = new Set();
+  return parsed.map(p => {
+    p.rombel = rombelMap[rombelKey(p.rombel)] || p.rombel;
+    let s = p.nisn && byNisn.get(p.nisn);
+    if (!s) {
+      const calon = (byNama.get(kunci(p.nama)) || []).filter(x => !terpakai.has(x.id));
+      // Nama kembar: utamakan yang serombel; kalau tetap ragu, anggap baru.
+      const serombel = calon.filter(x => x.rombel === p.rombel);
+      s = calon.length === 1 ? calon[0] : serombel.length === 1 ? serombel[0] : null;
+    }
+    if (s) terpakai.add(s.id);
+    return { p, id: s?.id || null, lama: s || null,
+      pindah: !!(s && s.rombel && s.rombel !== p.rombel),
+      nisnBaru: !!(s && p.nisn && String(s.nisn || '') !== p.nisn) };
+  });
+}
+
+async function jalankanUploadSiswa(parsed, rencana) {
+  showLoading(`Mengunggah ${parsed.length} siswa...`);
+  try {
     let baru = 0, update = 0;
-    for (const p of parsed) {
-      const existId = p.nisn && byNisn[p.nisn];
+    for (const { p, id, lama, pindah } of rencana) {
       // Siswa yang sudah ada hanya diperbarui datanya; status mutasi dan
       // riwayatnya dipertahankan kecuali berkas memang memuat kolom Status.
-      if (existId) {
-        const lama = siswaList.find(x => x.id === existId) || {};
-        const patch = { nama: p.nama, rombel: p.rombel, nisn: p.nisn };
+      if (id) {
+        const patch = { nama: p.nama, rombel: p.rombel, nisn: p.nisn || lama.nisn || '' };
         if (p.status) patch.status = p.status;
-        const jejak = lama.rombel && lama.rombel !== p.rombel
-          ? { aksi: 'pindah', dari: lama.rombel, ke: p.rombel, ket: 'upload Excel' } : null;
-        await tulisSiswa(existId, patch, jejak);
+        const jejak = pindah ? { aksi: 'pindah', dari: lama.rombel, ke: p.rombel, ket: 'upload Excel' } : null;
+        await tulisSiswa(id, patch, jejak);
         update++;
       } else {
         await setDoc(doc(fs, 'jm_siswa', uid()), siswaDocData({
@@ -2299,7 +2351,7 @@ async function prosesUploadSiswa() {
     closeModal('modal-upload');
     showToast(`Upload selesai: ${baru} siswa baru, ${update} diperbarui.`);
     renderASiswa();
-  } catch (e) { console.error(e); showToast('Gagal membaca file. Pastikan format .xlsx.', false); }
+  } catch (e) { console.error(e); showToast('Gagal menyimpan. Sebagian data mungkin sudah masuk — periksa daftar lalu ulangi upload.', false); await loadSiswa().catch(() => {}); renderASiswa(); }
   hideLoading();
 }
 
