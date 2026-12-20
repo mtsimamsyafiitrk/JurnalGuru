@@ -112,9 +112,76 @@ async function jurnalByTanggal(dateKey) {
 }
 // Nilai hanya dimuat untuk TP & semester berjalan — data semester lama tidak
 // ditampilkan di mana pun, jadi tidak perlu ikut diunduh (hemat kuota baca).
+// ── ARSIP SEMESTER ──
+// Ganti TP/semester di Setelan tidak menghapus apa pun: setiap penilaian
+// tercatat dengan TP & semesternya. smtArsip = semester lama yang sedang
+// DILIHAT (hanya baca); null = semester aktif dari Setelan.
+let smtArsip = null;
+function smtLihat() {
+  return smtArsip || { tp: sekolah.tahunPelajaran, semester: sekolah.semester };
+}
+// Semester aktif + 5 semester sebelumnya.
+function daftarSemester() {
+  const out = [{ tp: sekolah.tahunPelajaran, semester: sekolah.semester }];
+  const m = /^(\d{4})\/(\d{4})$/.exec(sekolah.tahunPelajaran || '');
+  if (!m) return out;
+  let th = +m[1], smt = sekolah.semester;
+  for (let i = 0; i < 5; i++) {
+    if (smt === 'Genap') smt = 'Ganjil'; else { smt = 'Genap'; th--; }
+    out.push({ tp: `${th}/${th + 1}`, semester: smt });
+  }
+  return out;
+}
+function pilihSemesterHTML(ulang) {
+  const cur = smtLihat();
+  return `<select class="input" style="font-size:13px" onchange="gantiSmtLihat(this.value,'${ulang}')">
+    ${daftarSemester().map((x, i) => `<option value="${esc(x.tp)}|${esc(x.semester)}" ${
+      x.tp === cur.tp && x.semester === cur.semester ? 'selected' : ''}>${esc(x.semester)} ${esc(x.tp)}${i ? ' (arsip)' : ' (aktif)'}</option>`).join('')}
+  </select>`;
+}
+function bannerArsip(ulang) {
+  if (!smtArsip) return '';
+  return `<div class="hint" style="background:#f5eedf;border-radius:10px;padding:8px 10px;margin-top:8px;display:flex;gap:8px;align-items:center;justify-content:space-between">
+    <span>${ico('eye', 13)} <b>Arsip ${esc(smtArsip.semester)} ${esc(smtArsip.tp)}</b> — hanya untuk dilihat &amp; diekspor.</span>
+    <button class="btn-ghost" onclick="gantiSmtLihat('','${ulang}')">Kembali ke aktif</button></div>`;
+}
+function gantiSmtLihat(v, ulang) {
+  const [tp, semester] = String(v).split('|');
+  smtArsip = tp && !(tp === sekolah.tahunPelajaran && semester === sekolah.semester) ? { tp, semester } : null;
+  // Data nilai dimuat ulang untuk semester yang dipilih.
+  delete nilaiPage().dataset.loaded; nilaiPage().dataset.open = '';
+  nilaiSemua = []; nilaiSemuaLoaded = false;
+  ({ gnilai: renderGNilai, anilai: renderARekap, ajurnal: renderAJurnal, griwayat: renderGRiwayat })[ulang]?.();
+}
+function cegahArsip() {
+  if (smtArsip) showToast('Semester arsip hanya untuk dilihat. Kembali ke semester aktif untuk mengubah.', false);
+  return !!smtArsip;
+}
+// Rombel seorang siswa pada tanggal tertentu, ditelusuri mundur dari riwayat
+// mutasinya — agar leger semester lama tetap benar setelah kenaikan kelas.
+// null = belum masuk / sudah keluar pada tanggal itu.
+function rombelPada(s, tgl) {
+  if (!siswaAktif(s) && (!s.statusTgl || s.statusTgl <= tgl)) return null;
+  let r = s.rombel;
+  for (const h of [...(s.riwayat || [])].reverse()) {
+    if (!h.tgl || h.tgl <= tgl) break;
+    if (h.aksi === 'masuk') return null;
+    if (h.dari) r = h.dari;
+  }
+  return r;
+}
+// Anggota rombel untuk nilai/leger: semester aktif = siswa aktif sekarang;
+// arsip = siswa yang berada di rombel itu pada akhir semester tersebut.
+function anggotaRombel(r) {
+  if (!smtArsip) return siswaByRombel(r);
+  const akhir = semesterBerjalan().akhir;
+  return siswaList.filter(s => rombelPada(s, akhir) === r).sort(cmpNama);
+}
+
 function qNilaiAktif(...extra) {
+  const { tp, semester } = smtLihat();
   return query(collection(fs, 'jm_nilai'), ...extra,
-    where('tahunPelajaran', '==', sekolah.tahunPelajaran), where('semester', '==', sekolah.semester));
+    where('tahunPelajaran', '==', tp), where('semester', '==', semester));
 }
 async function loadNilai(guruId) {
   const snap = await getDocs(qNilaiAktif(where('guruId', '==', guruId)));
@@ -132,9 +199,10 @@ async function getVerif(guruId, ym) {
   return d.exists() ? d.data() : null;
 }
 function semesterBerjalan() {
-  return rentangSemester(sekolah.tahunPelajaran, sekolah.semester) || { mulai: '0000-01-01', akhir: '9999-12-31' };
+  const { tp, semester } = smtLihat();
+  return rentangSemester(tp, semester) || { mulai: '0000-01-01', akhir: '9999-12-31' };
 }
-function labelSemester() { return `Semester ${sekolah.semester} ${sekolah.tahunPelajaran}`; }
+function labelSemester() { const { tp, semester } = smtLihat(); return `Semester ${semester} ${tp}`; }
 function teksTerlambat(j) {
   const h = hariTerlambat(j);
   return h ? `diisi terlambat ${h} hari` : '';
@@ -415,6 +483,8 @@ async function keluarSesi() {
 
 async function doLogout() {
   currentUser = null;
+  smtArsip = null;
+  delete nilaiPage().dataset.loaded;
   showScreen('login');
   try { await keluarSesi(); } catch (e) { console.error(e); }
 }
@@ -884,7 +954,7 @@ function kelasSatu(r) {
 // Siswa satu kelas, dikelompokkan per rombel lalu diurutkan sesuai pengaturan
 // (urutan template RDM berlaku di dalam masing-masing rombel).
 function siswaKelasUrut(kelas) {
-  return (kelas?.rombel || []).flatMap(r => urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa));
+  return (kelas?.rombel || []).flatMap(r => urutkanSiswa(anggotaRombel(r), sekolah.urutSiswa));
 }
 
 // Kolom penilaian yang mencakup kelas terpilih, pada TP & semester berjalan.
@@ -893,7 +963,7 @@ function kolomNilai(kelas, mapel, sumber = nilaiList) {
   const rombel = kelas?.rombel || [];
   return sumber
     .filter(n => n.mapel === mapel && rombel.some(r => docPunyaRombel(n, r))
-      && n.tahunPelajaran === sekolah.tahunPelajaran && n.semester === sekolah.semester)
+      && n.tahunPelajaran === smtLihat().tp && n.semester === smtLihat().semester)
     .sort((a, b) => (a.urut || 0) - (b.urut || 0) || String(a.nama).localeCompare(String(b.nama), 'id'));
 }
 
@@ -993,7 +1063,9 @@ function renderNilaiIndex() {
         <button class="btn-tab ${view === 'penilaian' ? 'active' : ''}" onclick="nilaiView('penilaian')">${ico('clipboard', 14)} Penilaian (${jml})</button>
         <button class="btn-tab ${view === 'leger' ? 'active' : ''}" onclick="nilaiView('leger')">${ico('chart', 14)} Leger &amp; Ekspor</button>
       </div>` : `<div class="hint" style="margin-top:8px">Alat bantu menyiapkan nilai sebelum diinput ke <b>RDM</b> —
-        TP ${esc(sekolah.tahunPelajaran)} semester ${esc(sekolah.semester)}. Pilih kelas dan mapel untuk mulai.</div>`}
+        ${esc(labelSemester())}. Pilih kelas dan mapel untuk mulai.</div>`}
+      <div style="margin-top:10px">${pilihSemesterHTML('gnilai')}</div>
+      ${bannerArsip('gnilai')}
     </div>
     ${siap ? (view === 'leger' ? blokLeger(kelas, mapel) : blokDaftarPenilaian(kelas, mapel)) : ''}`;
 }
@@ -1014,6 +1086,7 @@ function penilaianKembar(kelas, mapel) {
 }
 
 function gabungkanPenilaian() {
+  if (cegahArsip()) return;
   const { kelas, mapel } = nilaiCtx();
   const grup = penilaianKembar(kelas, mapel);
   if (!grup.length) return;
@@ -1051,8 +1124,8 @@ function blokDaftarPenilaian(kelas, mapel) {
   const urut = NILAI_JENIS.flatMap(j => grup[j.key] || []);
   return `
     <div class="card">
-      <button class="btn btn-sage" style="width:100%;margin-bottom:${urut.length ? 10 : 0}px" onclick="bukaNilai('baru')">${ico('plus', 15)} Penilaian Baru</button>
-      ${kembar.length ? `<div class="hint" style="background:#f5eedf;border-radius:10px;padding:8px 10px;margin-bottom:10px;display:flex;gap:8px;align-items:center;justify-content:space-between">
+      ${smtArsip ? '' : `<button class="btn btn-sage" style="width:100%;margin-bottom:${urut.length ? 10 : 0}px" onclick="bukaNilai('baru')">${ico('plus', 15)} Penilaian Baru</button>`}
+      ${kembar.length && !smtArsip ? `<div class="hint" style="background:#f5eedf;border-radius:10px;padding:8px 10px;margin-bottom:10px;display:flex;gap:8px;align-items:center;justify-content:space-between">
         <span>${kembar.length} penilaian lama tercatat terpisah per rombel.</span>
         <button class="btn-ghost" onclick="gabungkanPenilaian()">Gabungkan</button></div>` : ''}
       ${urut.map(k => {
@@ -1071,9 +1144,9 @@ function blokDaftarPenilaian(kelas, mapel) {
             <div class="t2" style="color:${lengkap ? '#5a9b86' : ''}">${terisi}/${siswa.length} terisi${sebagian ? ` · hanya ${esc(cakupan.join(' + '))}` : ''}</div>
           </div>
           <span style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${salin}</span>
-          <button class="btn-icon" title="Hapus penilaian" onclick="event.stopPropagation();hapusNilai('${k.id}')">${ico('trash', 16)}</button>
+          ${smtArsip ? '' : `<button class="btn-icon" title="Hapus penilaian" onclick="event.stopPropagation();hapusNilai('${k.id}')">${ico('trash', 16)}</button>`}
         </div>`;
-      }).join('') || `<div class="empty" style="padding:14px 0 4px">Belum ada penilaian. Ketuk <b>Penilaian Baru</b> untuk mulai.</div>`}
+      }).join('') || `<div class="empty" style="padding:14px 0 4px">${smtArsip ? 'Tidak ada penilaian pada semester ini.' : 'Belum ada penilaian. Ketuk <b>Penilaian Baru</b> untuk mulai.'}</div>`}
       ${urut.length ? `<div class="hint" style="margin-top:8px">Ketuk penilaian untuk mengisi/mengubah nilai. F = Formatif, SLM = Sumatif Lingkup Materi, SAS = Sumatif Akhir Semester.</div>` : ''}
     </div>`;
 }
@@ -1136,8 +1209,9 @@ function bukaNilai(id, jenis) {
   const el = nilaiPage();
   const { kelas } = nilaiCtx();
   const k = id === 'baru' ? null : nilaiList.find(x => x.id === id);
+  if (id === 'baru' && cegahArsip()) return;
   nilaiInputState = {};
-  for (const s of siswaByKelas(kelas)) {
+  for (const s of siswaKelasUrut(kelas)) {
     const v = k ? num(k.nilai?.[s.id]) : null;
     nilaiInputState[s.id] = v === null ? '' : String(v);
   }
@@ -1178,7 +1252,7 @@ function renderNilaiInput() {
       </div>
       <div class="input-wrap">
         <label>Nama Penilaian</label>
-        <input id="nk-nama" class="input" value="${esc(k ? k.nama : '')}" placeholder="${esc(j.contoh)}"/>
+        <input id="nk-nama" class="input" value="${esc(k ? k.nama : '')}" placeholder="${esc(j.contoh)}" ${smtArsip ? 'disabled' : ''}/>
       </div>
       <div class="hint">Nama ini muncul sebagai judul kolom saat diekspor — pakai nama yang sama dengan di RDM agar mudah dicocokkan.</div>
     </div>
@@ -1197,8 +1271,8 @@ function renderNilaiInput() {
     </div>
 
     <div style="display:flex;gap:10px">
-      <button class="btn btn-gray" style="flex:1" onclick="tutupNilaiInput()">Batal</button>
-      <button class="btn btn-sage" style="flex:2;padding:13px;font-size:14px" onclick="simpanNilaiKolom()">${ico('save', 15)} Simpan Nilai</button>
+      <button class="btn btn-gray" style="flex:1" onclick="tutupNilaiInput()">${smtArsip ? 'Kembali' : 'Batal'}</button>
+      ${smtArsip ? '' : `<button class="btn btn-sage" style="flex:2;padding:13px;font-size:14px" onclick="simpanNilaiKolom()">${ico('save', 15)} Simpan Nilai</button>`}
     </div>`;
 }
 
@@ -1206,7 +1280,7 @@ function renderNilaiInput() {
 // urutannya tetap sama dengan template RDM tiap rombel.
 function barisInputNilai(kelas) {
   const grup = kelas.rombel
-    .map(r => ({ r, anggota: urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa) }))
+    .map(r => ({ r, anggota: urutkanSiswa(anggotaRombel(r), sekolah.urutSiswa) }))
     .filter(g => g.anggota.length);
   // Kelas gabungan: satu tab per rombel agar daftar tidak memanjang.
   // Rombel lain hanya disembunyikan, isiannya tetap ada & ikut tersimpan.
@@ -1226,7 +1300,7 @@ function barisInputNilai(kelas) {
           <input class="input nilai-inp" type="number" min="0" max="100" inputmode="numeric" enterkeyhint="next"
             data-sid="${s.id}" value="${esc(nilaiInputState[s.id] ?? '')}"
             oninput="setNilaiInput('${s.id}',this.value)" onchange="normalNilai('${s.id}',this)"
-            onpaste="pasteNilai(event,this)" onkeydown="enterNilai(event,this)"/>
+            onpaste="pasteNilai(event,this)" onkeydown="enterNilai(event,this)" ${smtArsip ? 'disabled' : ''}/>
         </div>`;
       }).join('') + '</div>';
   }).join('');
@@ -1303,6 +1377,7 @@ function tutupNilaiInput() {
 }
 
 async function simpanNilaiKolom() {
+  if (cegahArsip()) return;
   const el = nilaiPage();
   const { kelas, mapel, open } = nilaiCtx();
   const nama = document.getElementById('nk-nama').value.trim();
@@ -1347,6 +1422,7 @@ async function simpanNilaiKolom() {
 }
 
 function hapusNilai(id) {
+  if (cegahArsip()) return;
   const k = nilaiList.find(x => x.id === id);
   if (!k) return;
   const cakupan = rombelDoc(k);
@@ -1443,7 +1519,7 @@ async function exportNilai() {
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(leger), namaSheet('Leger'));
     }
     if (!wb.SheetNames.length) { hideLoading(); showToast('Belum ada data siswa untuk diekspor.', false); return; }
-    xlsxDownload(wb, `nilai_${kelas.label.replace(/\+/g, '-')}_${mapel.replace(/\W+/g, '')}_${sekolah.semester}.xlsx`);
+    xlsxDownload(wb, `nilai_${kelas.label.replace(/\+/g, '-')}_${mapel.replace(/\W+/g, '')}_${smtLihat().semester}_${smtLihat().tp.replace('/', '-')}.xlsx`);
     showToast('Nilai diekspor.');
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
@@ -1459,7 +1535,7 @@ async function pdfNilai(guru, mapel, rombelList, sumber) {
   showLoading('Menyiapkan PDF...');
   try {
     const pdf = await buildNilaiPDF({ sekolah, guru, mapel, kktp: kktpUntuk(mapel), bagian });
-    pdfDownload(pdf, namaFileNilai(mapel, rombelList.join('-'), sekolah.semester));
+    pdfDownload(pdf, namaFileNilai(mapel, rombelList.join('-'), smtLihat().semester));
     showToast('PDF daftar nilai dibuat.');
   } catch (e) { console.error(e); showToast('Gagal membuat PDF. Periksa koneksi internet.', false); }
   hideLoading();
@@ -2480,13 +2556,14 @@ async function renderAJurnal() {
     <div class="card" id="aj-verif"><div class="empty">Memuat verifikasi...</div></div>
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
-        <span>${ico('chart',15)} Keterlaksanaan ${esc(labelSemester())}</span>
+        <span>${ico('chart',15)} Keterlaksanaan</span>
         <span style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn-ghost" onclick="renderKeterlaksanaan()">${ico('eye',13)} Tampilkan</button>
           <button class="btn-ghost" onclick="exportKeterlaksanaan()">${ico('download',13)} Excel</button>
         </span>
       </div>
-      <div class="hint">Jumlah pertemuan yang tercatat per guru × mapel × rombel selama semester berjalan — bahan bukti keterlaksanaan pembelajaran saat akreditasi.</div>
+      <div style="margin:4px 0 6px">${pilihSemesterHTML('ajurnal')}</div>${bannerArsip('ajurnal')}
+      <div class="hint">Jumlah pertemuan yang tercatat per guru × mapel × rombel selama semester terpilih — bahan bukti keterlaksanaan pembelajaran saat akreditasi.</div>
       <div id="aj-ktl"></div>
     </div>`;
   renderVerifBulan(tgl.slice(0, 7));
@@ -2628,7 +2705,7 @@ async function exportKeterlaksanaan() {
       No: i + 1, Guru: r.guru, Mapel: r.mapel, Rombel: r.rombel,
       'Jumlah Pertemuan': r.n, 'Diisi Terlambat': r.telat, 'Pertemuan Terakhir': r.terakhir,
     }))), 'Keterlaksanaan');
-    xlsxDownload(wb, `keterlaksanaan_${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}.xlsx`);
+    xlsxDownload(wb, `keterlaksanaan_${smtLihat().semester}_${smtLihat().tp.replace('/', '-')}.xlsx`);
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
 }
@@ -2698,7 +2775,7 @@ async function eksporSemuaJurnal(gurus, format, periode = 'semua') {
     const total = bagian.reduce((a, b) => a + b.list.length, 0);
     if (!total) { hideLoading(); showToast('Belum ada jurnal tercatat pada periode ini.', false); return false; }
     const nama = gurus.length === 1 ? gurus[0].nama : `${gurus.length}_guru`;
-    const akhiran = periode === 'semester' ? `${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}` : 'semua';
+    const akhiran = periode === 'semester' ? `${smtLihat().semester}_${smtLihat().tp.replace('/', '-')}` : 'semua';
     if (format === 'pdf') {
       const pdf = await buildJurnalPDF({ sekolah, periode: periode === 'semester' ? labelSemester() : 'Seluruh Data', bagian });
       pdfDownload(pdf, namaFilePDF(nama, akhiran));
@@ -2968,8 +3045,8 @@ async function loadNilaiSemua() {
 
 // Hanya TP & semester yang sedang berjalan — sama dengan cakupan menu guru.
 function nilaiAktif() {
-  return nilaiSemua.filter(n =>
-    n.tahunPelajaran === sekolah.tahunPelajaran && n.semester === sekolah.semester);
+  const { tp, semester } = smtLihat();
+  return nilaiSemua.filter(n => n.tahunPelajaran === tp && n.semester === semester);
 }
 
 function namaGuru(guruId) {
@@ -2992,7 +3069,7 @@ function rekapKelengkapan() {
       }
       const r = peta.get(k);
       if (r[n.jenis] !== undefined) r[n.jenis]++;
-      const anggota = siswaByRombel(rombel);
+      const anggota = anggotaRombel(rombel);
       r.sel += anggota.length;
       r.terisi += anggota.filter(s => num(n.nilai?.[s.id]) !== null).length;
     }
@@ -3009,7 +3086,7 @@ function rekapKelengkapan() {
 function legerRombel(rombel) {
   const list = nilaiAktif().filter(n => docPunyaRombel(n, rombel));
   const mapelSet = [...new Set(list.map(n => n.mapel))].sort((a, b) => a.localeCompare(b, 'id'));
-  const siswa = urutkanSiswa(siswaByRombel(rombel), sekolah.urutSiswa);
+  const siswa = urutkanSiswa(anggotaRombel(rombel), sekolah.urutSiswa);
   const per = Object.fromEntries(mapelSet.map(m => [m, hitungLeger(kelasSatu(rombel), m, list).baris]));
   const baris = siswa.map((s, i) => ({
     s, na: Object.fromEntries(mapelSet.map(m => [m, bulat(per[m][i]?.na)])),
@@ -3074,7 +3151,7 @@ async function exportRDM() {
     }
     if (!wb.SheetNames.length) { hideLoading(); showToast('Belum ada nilai untuk pilihan ini.', false); return; }
     const bagian = [pilihRombel || 'semua-rombel', pilihMapel ? pilihMapel.replace(/\W+/g, '') : 'semua-mapel'];
-    xlsxDownload(wb, `RDM_${bagian.join('_')}_${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}.xlsx`);
+    xlsxDownload(wb, `RDM_${bagian.join('_')}_${smtLihat().semester}_${smtLihat().tp.replace('/', '-')}.xlsx`);
     showToast(`${wb.SheetNames.length} lembar mapel diekspor.`);
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
@@ -3121,14 +3198,16 @@ async function renderARekapNilai() {
 
   const rows = rekapKelengkapan();
   const rombel = el.dataset.nrombel || '';
-  body.innerHTML = blokEksporRDM() + `
+  body.innerHTML = `<div class="card card-sage" style="padding:12px 14px">
+      <div class="section-title" style="margin-bottom:6px">${ico('calendar', 15)} Semester</div>
+      ${pilihSemesterHTML('anilai')}${bannerArsip('anilai')}</div>` + blokEksporRDM() + `
     <div class="card">
       <div class="section-title" style="justify-content:space-between">
         <span>${ico('clipboard', 15)} Kelengkapan Penilaian</span>
         <button class="btn-ghost" onclick="exportRekapNilai()">${ico('download', 13)} Ekspor Excel</button>
       </div>
       <div class="hint" style="margin-bottom:8px">
-        TP ${esc(sekolah.tahunPelajaran)} semester ${esc(sekolah.semester)}.
+        ${esc(labelSemester())}.
         Ketuk satu baris untuk melihat rincian nilainya. Kolom SAS bertanda merah
         berarti Sumatif Akhir Semester belum dibuat.
       </div>
@@ -3199,7 +3278,7 @@ function renderDetailNilai(kunci) {
     .filter(n => n.guruId === guruId && n.mapel === mapel && docPunyaRombel(n, rombel))
     .sort((a, b) => NILAI_JENIS.findIndex(j => j.key === a.jenis) - NILAI_JENIS.findIndex(j => j.key === b.jenis)
       || (a.urut || 0) - (b.urut || 0));
-  const siswa = urutkanSiswa(siswaByRombel(rombel), sekolah.urutSiswa);
+  const siswa = urutkanSiswa(anggotaRombel(rombel), sekolah.urutSiswa);
   body.innerHTML = `
     <div class="card card-sage">
       <div class="section-title" style="justify-content:space-between">
@@ -3274,7 +3353,7 @@ async function exportRekapNilai() {
         return o;
       })), `Leger ${rombel}`.slice(0, 31));
     }
-    xlsxDownload(wb, `rekap_nilai_${sekolah.semester}_${sekolah.tahunPelajaran.replace('/', '-')}.xlsx`);
+    xlsxDownload(wb, `rekap_nilai_${smtLihat().semester}_${smtLihat().tp.replace('/', '-')}.xlsx`);
     showToast('Rekap nilai diekspor.');
   } catch (e) { console.error(e); showToast('Gagal ekspor.', false); }
   hideLoading();
@@ -3504,11 +3583,23 @@ async function simpanSekolah() {
     const v = num(el.value);
     if (v !== null) kktpMapel[el.dataset.mapel] = Math.min(100, Math.max(0, Math.round(v)));
   });
+  const smtBaru = document.getElementById('set-smt').value;
+  const ganti = tp !== sekolah.tahunPelajaran || smtBaru !== sekolah.semester;
+  if (ganti && !simpanSekolah.yakin) {
+    confirmAction('Ganti Semester',
+      `Semester aktif diganti dari <b>${esc(sekolah.semester)} ${esc(sekolah.tahunPelajaran)}</b> menjadi
+       <b>${esc(smtBaru)} ${esc(tp)}</b>.<br><br>
+       Tidak ada data yang dihapus. Nilai semester ${esc(sekolah.semester)} ${esc(sekolah.tahunPelajaran)} tetap tersimpan
+       dan bisa dibuka lewat pilihan <b>Semester (arsip)</b> di menu Nilai; menu Nilai guru dimulai kosong untuk semester baru.
+       Jurnal tetap tersimpan menurut tanggalnya.`,
+      () => { simpanSekolah.yakin = true; simpanSekolah().finally(() => { simpanSekolah.yakin = false; }); });
+    return;
+  }
   showLoading('Menyimpan...');
   try {
     await saveSekolahDoc({
       nama, tahunPelajaran: tp,
-      semester: document.getElementById('set-smt').value,
+      semester: smtBaru,
       kota: document.getElementById('set-kota').value.trim(),
       kepala: document.getElementById('set-kepala').value.trim(),
       nipKepala: document.getElementById('set-nip-kepala').value.trim(),
@@ -3519,6 +3610,7 @@ async function simpanSekolah() {
     });
     document.getElementById('a-header-sub').textContent =
       `${sekolah.nama} · TP ${sekolah.tahunPelajaran} · ${sekolah.semester}`;
+    if (ganti) { smtArsip = null; nilaiSemua = []; nilaiSemuaLoaded = false; }
     showToast('Pengaturan disimpan.');
   } catch (e) { showToast('Gagal menyimpan.', false); }
   hideLoading();
@@ -3729,7 +3821,7 @@ Object.assign(window, {
   rekapSet, exportRekap,
   bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
   pasteNilai, enterNilai,
-  nilaiFilter, nilaiView, nilaiLegerRombel, nilaiInputRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
+  nilaiFilter, nilaiView, nilaiLegerRombel, gantiSmtLihat, nilaiInputRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
   setAddItem, setDelItem, simpanSekolah, simpanAdmin, setKktpPlaceholder, setGabungRombel,
   kelolaRombel, renameRombel, migrasiSiswa, masukkanSiswa,

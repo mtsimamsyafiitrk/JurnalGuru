@@ -57,6 +57,12 @@ lalu memindahkannya ke RDM tanpa mengetik ulang satu per satu.
   0–100. Nilai kosong berarti belum dinilai dan tidak ikut dihitung. Kelas
   gabungan (7A+7B) cukup diisi sekali; leger, salinan kolom, dan ekspornya
   tetap terpisah per rombel mengikuti template RDM.
+- **Arsip semester**: mengganti TP/semester di Setelan tidak menghapus data.
+  Nilai semester baru dimulai kosong, sedangkan semester lama bisa dibuka lewat
+  pilihan *Semester (arsip)* di menu Nilai (guru & admin) dan di Keterlaksanaan —
+  hanya untuk dilihat & diekspor. Daftar siswa arsip mengikuti rombel siswa pada
+  akhir semester itu (ditelusuri dari riwayat mutasi), jadi tetap benar setelah
+  kenaikan kelas.
 - **Halaman Nilai dua tab**: *Penilaian* (daftar ringkas, satu tombol
   *Penilaian Baru*, tombol salin per rombel langsung di tiap baris) dan
   *Leger & Ekspor* (pilih rombel lewat tab) — tidak perlu menggulir jauh.
