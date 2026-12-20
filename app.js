@@ -1190,7 +1190,7 @@ function renderNilaiInput() {
       </div>
       <div class="hint">Skala 0–100. Kosongkan bila siswa belum dinilai — nilai kosong tidak ikut dihitung.
         <b>Enter</b> pindah ke siswa berikutnya. Satu kolom dari Excel bisa langsung <b>ditempel</b> di kotak siswa pertama.${
-        gabungan ? ' Diisi sekali untuk ' + esc(kelas.rombel.join(' + ')) + '; leger & ekspor tetap terpisah per rombel.' : ''}</div>
+        gabungan ? ' Pindah rombel lewat tab; semua rombel tersimpan sekaligus.' : ''}</div>
       <div style="margin:10px 0">
         ${barisInputNilai(kelas) || '<div class="empty">Belum ada data siswa untuk kelas ini.</div>'}
       </div>
@@ -1205,12 +1205,18 @@ function renderNilaiInput() {
 // Daftar isian nilai, dikelompokkan per rombel pada kelas gabungan supaya
 // urutannya tetap sama dengan template RDM tiap rombel.
 function barisInputNilai(kelas) {
-  const gabungan = kelas.rombel.length > 1;
-  let no = 0;
-  return kelas.rombel.map(r => {
-    const anggota = urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa);
-    if (!anggota.length) return '';
-    return (gabungan ? `<div class="grup-rombel">${esc(r)} <span class="hint">${anggota.length} siswa</span></div>` : '')
+  const grup = kelas.rombel
+    .map(r => ({ r, anggota: urutkanSiswa(siswaByRombel(r), sekolah.urutSiswa) }))
+    .filter(g => g.anggota.length);
+  // Kelas gabungan: satu tab per rombel agar daftar tidak memanjang.
+  // Rombel lain hanya disembunyikan, isiannya tetap ada & ikut tersimpan.
+  const tab = grup.length > 1;
+  const tabs = tab ? `<div class="tabbar" id="nilai-rombel-tab" style="margin-bottom:8px">${grup.map((g, i) =>
+    `<button class="btn-tab ${i ? '' : 'active'}" data-rombel="${esc(g.r)}" onclick="nilaiInputRombel(this)">${esc(g.r)}
+      <span class="tab-isi">${terisiRombel(g.anggota)}/${g.anggota.length}</span></button>`).join('')}</div>` : '';
+  return tabs + grup.map(({ r, anggota }, gi) => {
+    let no = 0;
+    return `<div class="nilai-grup" data-rombel="${esc(r)}" ${tab && gi ? 'hidden' : ''}>`
       + anggota.map(s => {
         no++;
         return `
@@ -1222,15 +1228,32 @@ function barisInputNilai(kelas) {
             oninput="setNilaiInput('${s.id}',this.value)" onchange="normalNilai('${s.id}',this)"
             onpaste="pasteNilai(event,this)" onkeydown="enterNilai(event,this)"/>
         </div>`;
-      }).join('');
+      }).join('') + '</div>';
   }).join('');
 }
+
+const terisiRombel = anggota => anggota.filter(s => num(nilaiInputState[s.id]) !== null).length;
+
+function nilaiInputRombel(btn) {
+  const r = btn.dataset.rombel;
+  document.querySelectorAll('#nilai-rombel-tab .btn-tab').forEach(b => b.classList.toggle('active', b === btn));
+  document.querySelectorAll('#page-g-nilai .nilai-grup').forEach(g => { g.hidden = g.dataset.rombel !== r; });
+}
+
+// Kotak isian dalam rombel yang sama (tab aktif); tempel & Enter tidak
+// melompat ke rombel lain yang tersembunyi.
+const kotakSerombel = inp => [...inp.closest('.nilai-grup').querySelectorAll('.nilai-inp')];
 
 function setNilaiInput(sid, val) {
   nilaiInputState[sid] = val;
   nilaiDirty = true;
   const badge = document.getElementById('nilai-terisi');
   if (badge) badge.textContent = `${jumlahTerisi()}/${Object.keys(nilaiInputState).length} terisi`;
+  document.querySelectorAll('#nilai-rombel-tab .btn-tab').forEach(b => {
+    const ids = [...document.querySelectorAll(`#page-g-nilai .nilai-grup[data-rombel="${CSS.escape(b.dataset.rombel)}"] .nilai-inp`)]
+      .map(i => i.dataset.sid);
+    b.querySelector('.tab-isi').textContent = `${ids.filter(id => num(nilaiInputState[id]) !== null).length}/${ids.length}`;
+  });
 }
 
 // Tempel satu kolom dari Excel/koreksian: nilai dibagikan ke kotak ini dan
@@ -1240,7 +1263,7 @@ function pasteNilai(e, inp) {
   const baris = teks.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
   if (baris.length < 2) return; // satu angka: biarkan perilaku tempel biasa
   e.preventDefault();
-  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const semua = kotakSerombel(inp);
   const mulai = semua.indexOf(inp);
   const sisa = semua.slice(mulai, mulai + baris.length);
   sisa.forEach((el, i) => {
@@ -1255,7 +1278,7 @@ function pasteNilai(e, inp) {
 function enterNilai(e, inp) {
   if (e.key !== 'Enter') return;
   e.preventDefault();
-  const semua = [...document.querySelectorAll('#page-g-nilai .nilai-inp')];
+  const semua = kotakSerombel(inp);
   const next = semua[semua.indexOf(inp) + 1];
   if (next) { next.focus(); next.select(); } else inp.blur();
 }
@@ -3561,7 +3584,7 @@ Object.assign(window, {
   rekapSet, exportRekap,
   bukaDetailNilai, tutupDetailNilai, exportRekapNilai, exportRDM, salinDetailNilai,
   pasteNilai, enterNilai,
-  nilaiFilter, nilaiView, nilaiLegerRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
+  nilaiFilter, nilaiView, nilaiLegerRombel, nilaiInputRombel, gabungkanPenilaian, bukaNilai, setNilaiInput, normalNilai, tutupNilaiInput,
   simpanNilaiKolom, hapusNilai, salinKolom, exportNilai,
   setAddItem, setDelItem, simpanSekolah, simpanAdmin, setKktpPlaceholder, setGabungRombel,
   kelolaRombel, renameRombel, migrasiSiswa, masukkanSiswa,
